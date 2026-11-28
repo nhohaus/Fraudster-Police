@@ -4,21 +4,23 @@
 """
 
 import base64
+import os
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Path as FPath
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import runs
 from .config import REPO_ROOT, settings
 from .db import query_dicts
 from .leads import router as leads_router
-from .pbc_client import BudgetExceeded, PbcClient
+from .pbc_client import BudgetExceeded, PbcClient, valid_doc_id, valid_tx
 
 
 @asynccontextmanager
@@ -39,11 +41,49 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allo
 app.include_router(leads_router)
 
 
+# Requests that change state or cost money (metered units, Gemini) must carry this header. Browsers do not
+# let cross-site pages set custom headers, so this blocks CSRF even though Basic auth is sent automatically.
+CSRF_HEADER = "x-fraudster-request"
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+COSTLY_GETS = {"/api/health/llm"}
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Strict-Transport-Security": "max-age=31536000",
+}
+# Evidence files (HTML from the API or the records zip) render in a sandbox: no scripts, no same-origin access.
+SANDBOX_HEADERS = {"Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"}
+
+
+def on_cloud_run() -> bool:
+    return bool(os.environ.get("K_SERVICE"))
+
+
+@app.middleware("http")
+async def security(request: Request, call_next):
+    """CSRF guard + security headers. Runs inside basic_auth (registered later = outermost)."""
+    path = request.url.path
+    if path.startswith("/api/") and (request.method not in SAFE_METHODS or path in COSTLY_GETS) \
+            and request.headers.get(CSRF_HEADER) != "1":
+        return Response("missing X-Fraudster-Request header", status_code=403)
+    response = await call_next(request)
+    for k, v in SECURITY_HEADERS.items():
+        response.headers.setdefault(k, v)
+    return response
+
+
 @app.middleware("http")
 async def basic_auth(request: Request, call_next):
-    """Password-protect the hosted app (it can spend our metered units). Off when APP_PASSWORD is empty."""
+    """Password-protect the hosted app (it can spend our metered units).
+    Off only for local dev; on Cloud Run a missing APP_PASSWORD fails closed instead of opening the app."""
     s = settings()
-    if not s.app_password or request.url.path == "/api/health":
+    if request.url.path == "/api/health":
+        return await call_next(request)
+    if not s.app_password:
+        if on_cloud_run():
+            return Response("APP_PASSWORD is not configured", status_code=503)
         return await call_next(request)
     try:
         scheme, _, cred = request.headers.get("authorization", "").partition(" ")
@@ -84,7 +124,7 @@ def usage(dataset: str | None = None):
 
 
 @app.get("/api/ledger/entry/{entry}")
-def ledger_entry(entry: str, dataset: str | None = None):
+def ledger_entry(entry: str = FPath(max_length=40), dataset: str | None = None):
     rows = query_dicts(ds(dataset), "SELECT * FROM ledger WHERE entry_number = {e:String} ORDER BY line",
                        {"e": entry})
     if not rows:
@@ -93,7 +133,7 @@ def ledger_entry(entry: str, dataset: str | None = None):
 
 
 @app.get("/api/ledger/latest")
-def ledger_latest(dataset: str | None = None, limit: int = 200):
+def ledger_latest(dataset: str | None = None, limit: int = Query(200, ge=1, le=1000)):
     """Default list for the UI before anything is searched: the most recent entries."""
     return query_dicts(ds(dataset), """
         SELECT entry_number, any(l.posting_date) AS date, any(l.source) AS src, any(l.document_number) AS doc,
@@ -104,7 +144,8 @@ def ledger_latest(dataset: str | None = None, limit: int = 200):
 
 
 @app.get("/api/ledger/search")
-def ledger_search(q: str = Query(min_length=2), dataset: str | None = None, limit: int = 200):
+def ledger_search(q: str = Query(min_length=2, max_length=200), dataset: str | None = None,
+                  limit: int = Query(200, ge=1, le=1000)):
     return query_dicts(ds(dataset), """
         SELECT entry_number, any(l.posting_date) AS date, any(l.source) AS src, any(l.document_number) AS doc,
                any(l.memo) AS memo_text, sum(l.debit) AS amount, any(l.preparer) AS prep, any(l.approver) AS appr
@@ -139,11 +180,11 @@ def record_file(path: str, dataset: str | None = None):
     p = (root / path).resolve()
     if root not in p.parents or not p.is_file():
         raise HTTPException(404)
-    return FileResponse(p)
+    return FileResponse(p, headers=SANDBOX_HEADERS)
 
 
 class PbcRequest(BaseModel):
-    transaction_ids: list[str]
+    transaction_ids: list[str] = Field(min_length=1, max_length=100)
     confirm_spend: bool = False  # the UI must explicitly confirm before units are spent
     run_id: str = runs.BASELINE_ID  # which run this request belongs to (see runs.py)
 
@@ -156,7 +197,10 @@ def pbc(req: PbcRequest, dataset: str | None = None):
     whether asking would cost a real unit (never requested by the team) or only a run unit (in our cache).
     """
     d = ds(dataset)
-    ids = list(dict.fromkeys(req.transaction_ids))
+    try:
+        ids = [valid_tx(t) for t in dict.fromkeys(req.transaction_ids)]
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
     c = PbcClient(d, dry_run=not req.confirm_spend)
     have = runs.requested(d, req.run_id)
     new = [t for t in ids if t not in have]
@@ -175,10 +219,10 @@ def pbc(req: PbcRequest, dataset: str | None = None):
 
 # ---------- runs (strategies compared from an empty start) ----------
 class RunCreate(BaseModel):
-    name: str
-    notes: str = ""
-    owner: str = ""
-    unit_budget: int = 0
+    name: str = Field(min_length=1, max_length=120)
+    notes: str = Field("", max_length=4000)
+    owner: str = Field("", max_length=120)
+    unit_budget: int = Field(0, ge=0, le=10_000)
 
 
 @app.get("/api/runs")
@@ -213,11 +257,15 @@ def runs_archive(run_id: str, archived: bool = True, dataset: str | None = None)
 
 @app.get("/api/documents/{document_id}")
 def document(document_id: str, dataset: str | None = None):
+    try:
+        valid_doc_id(document_id)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
     c = PbcClient(ds(dataset))
     d = c.find_document(document_id)
     if d is None:
         raise HTTPException(404, "document not received yet")
-    return FileResponse(c.download(d))
+    return FileResponse(c.download(d), headers=SANDBOX_HEADERS)
 
 
 # Serve the built frontend in production (mise run build && mise run serve).

@@ -1,6 +1,6 @@
 """Lead board + case endpoints over the pipeline's tables (all free; no metered calls here)."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from .config import settings
 from .db import query_dicts
@@ -16,7 +16,7 @@ def _ds(dataset: str | None) -> str:
 
 
 @router.get("/leads")
-def leads(kind: str = "person", dataset: str | None = None, limit: int = 50):
+def leads(kind: str = "person", dataset: str | None = None, limit: int = Query(50, ge=1, le=500)):
     d = _ds(dataset)
     if kind == "person":
         return query_dicts(d, """

@@ -30,9 +30,9 @@ def ready(tx):
 
 @respx.mock
 def test_cache_prevents_second_charge(client):
-    route = respx.post(f"{BASE}/api/practice/pbc").mock(return_value=httpx.Response(200, json=ready("A")))
-    first = client.fetch(["A"])
-    second = client.fetch(["A"])
+    route = respx.post(f"{BASE}/api/practice/pbc").mock(return_value=httpx.Response(200, json=ready("GJ-2025-0000001")))
+    first = client.fetch(["GJ-2025-0000001"])
+    second = client.fetch(["GJ-2025-0000001"])
     assert route.call_count == 1
     assert first[0].charged_units == 1 and not first[0].from_cache
     assert second[0].from_cache and second[0].charged_units == 0
@@ -43,35 +43,35 @@ def test_cache_prevents_second_charge(client):
 def test_one_id_per_request_and_stable_idempotency_key(client):
     route = respx.post(f"{BASE}/api/practice/pbc").mock(
         side_effect=lambda req: httpx.Response(200, json=ready("x")))
-    client.fetch(["A", "B", "A"])
+    client.fetch(["GJ-2025-0000001", "GJ-2025-0000002", "GJ-2025-0000001"])
     assert route.call_count == 2
     bodies = sorted(r.request.content for r in route.calls)
-    assert all(b.count(b'"') == 4 for b in bodies)  # exactly one ID per body
-    assert client._idempotency_key("A") == pbc_client.PbcClient("practice", token="t")._idempotency_key("A")
+    assert all(b.count(b"GJ-") == 1 for b in bodies)  # exactly one ID per body
+    assert client._idempotency_key("GJ-2025-0000001") == pbc_client.PbcClient("practice", token="t")._idempotency_key("GJ-2025-0000001")
 
 
 @respx.mock
 def test_budget_blocks_spending(client):
     respx.post(f"{BASE}/api/practice/pbc").mock(return_value=httpx.Response(200, json=ready("x")))
     with pytest.raises(pbc_client.BudgetExceeded):
-        client.fetch(["A", "B", "C", "D"])
+        client.fetch(["GJ-2025-0000001", "GJ-2025-0000002", "GJ-2025-0000003", "GJ-2025-0000004"])
 
 
 @respx.mock
 def test_rejections_are_free_and_cached(client):
     respx.post(f"{BASE}/api/practice/pbc").mock(
         return_value=httpx.Response(422, json={"code": "UNKNOWN_TRANSACTION", "message": "", "retryable": False}))
-    res = client.fetch(["NOPE"])
+    res = client.fetch(["GJ-2025-9999999"])
     assert res[0].status == "unknown_transaction" and res[0].charged_units == 0
-    assert client.fetch(["NOPE"])[0].from_cache
+    assert client.fetch(["GJ-2025-9999999"])[0].from_cache
 
 
 @respx.mock
 def test_429_retries_with_same_key(client, monkeypatch):
     monkeypatch.setattr(pbc_client.time, "sleep", lambda s: None)
     route = respx.post(f"{BASE}/api/practice/pbc").mock(side_effect=[
-        httpx.Response(429, headers={"Retry-After": "1"}), httpx.Response(200, json=ready("A"))])
-    res = client.fetch(["A"])
+        httpx.Response(429, headers={"Retry-After": "1"}), httpx.Response(200, json=ready("GJ-2025-0000001"))])
+    res = client.fetch(["GJ-2025-0000001"])
     assert res[0].status == "ready"
     keys = {c.request.headers["Idempotency-Key"] for c in route.calls}
     assert len(keys) == 1

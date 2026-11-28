@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -44,6 +45,26 @@ CH_DDL = [
 ]
 
 MAX_CONCURRENT = 4
+
+# Inputs end up in file paths and API URLs: accept only the formats the challenge API uses.
+TX_RE = re.compile(r"^[A-Z]{2,4}-\d{4}-\d{5,10}$")         # ledger Entry number, e.g. GJ-2025-0017409
+DOC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$")  # e.g. doc-25bd868f7b0189628c3e
+
+# Budget reservations shared by every client in this process, so parallel requests cannot overspend.
+_BUDGET_LOCK = threading.Lock()
+_RESERVED: dict[str, int] = {}
+
+
+def valid_tx(tx: str) -> str:
+    if not isinstance(tx, str) or not TX_RE.fullmatch(tx):
+        raise ValueError(f"not a ledger Entry number: {tx!r}")
+    return tx
+
+
+def valid_doc_id(doc_id: str) -> str:
+    if not isinstance(doc_id, str) or not DOC_RE.fullmatch(doc_id):
+        raise ValueError(f"not a document id: {doc_id!r}")
+    return doc_id
 MIN_INTERVAL_S = 60 / 55  # stay just under 60 requests/minute
 
 
@@ -109,7 +130,10 @@ class PbcClient:
 
     # ---------- bookkeeping ----------
     def _cache_path(self, tx: str) -> Path:
-        return self.pbc_dir / f"{tx}.json"
+        p = (self.pbc_dir / f"{valid_tx(tx)}.json").resolve()
+        if p.parent != self.pbc_dir.resolve():
+            raise ValueError("cache path escapes the cache directory")
+        return p
 
     def cached(self, tx: str) -> dict | None:
         p = self._cache_path(tx)
@@ -169,7 +193,7 @@ class PbcClient:
 
     def fetch(self, transaction_ids: list[str]) -> list[PbcResult]:
         """Return documents for each ID, from cache when possible. New IDs cost 1 unit each."""
-        ids = list(dict.fromkeys(transaction_ids))  # dedupe, keep order
+        ids = [valid_tx(t) for t in dict.fromkeys(transaction_ids)]  # dedupe, keep order, validate
         results: dict[str, PbcResult] = {}
         todo = []
         for tx in ids:
@@ -179,20 +203,27 @@ class PbcClient:
             else:
                 todo.append(tx)
 
-        if todo:
-            spent = self.units_spent()
-            if spent + len(todo) > self.budget:
-                raise BudgetExceeded(
-                    f"{len(todo)} new IDs would bring {self.dataset} spend to {spent + len(todo)} "
-                    f"> budget {self.budget}. Raise UNIT_BUDGET_{self.dataset.upper()} deliberately."
-                )
-            if self.dry_run:
-                print(f"[dry-run] would request {len(todo)} new IDs ({len(todo)} units): {todo}")
-            else:
+        if todo and self.dry_run:
+            print(f"[dry-run] would request {len(todo)} new IDs ({len(todo)} units): {todo}")
+        elif todo:
+            # Check and reserve atomically: concurrent fetches see each other's reservations.
+            with _BUDGET_LOCK:
+                reserved = _RESERVED.get(self.dataset, 0)
+                spent = self.units_spent() + reserved
+                if spent + len(todo) > self.budget:
+                    raise BudgetExceeded(
+                        f"{len(todo)} new IDs would bring {self.dataset} spend to {spent + len(todo)} "
+                        f"> budget {self.budget}. Raise UNIT_BUDGET_{self.dataset.upper()} deliberately."
+                    )
+                _RESERVED[self.dataset] = reserved + len(todo)
+            try:
                 with ThreadPoolExecutor(MAX_CONCURRENT) as pool:
                     for res in pool.map(self._post_one, todo):
                         self._record(res)
                         results[res.transaction_id] = res
+            finally:
+                with _BUDGET_LOCK:
+                    _RESERVED[self.dataset] = max(0, _RESERVED.get(self.dataset, 0) - len(todo))
         return [results[tx] for tx in ids if tx in results]
 
     def _record(self, res: PbcResult) -> None:
@@ -216,6 +247,7 @@ class PbcClient:
 
     def find_document(self, document_id: str) -> dict | None:
         """Look up a received document's metadata (files first, then the shared ClickHouse cache)."""
+        valid_doc_id(document_id)
         for f in self.pbc_dir.glob("*.json"):
             for d in json.loads(f.read_text())["documents"]:
                 if d["document_id"] == document_id:
@@ -231,8 +263,16 @@ class PbcClient:
 
     def download(self, document: dict) -> Path:
         """Download a received document (not metered). Cached by document_id."""
-        target_dir = self.doc_dir / document["document_id"]
-        target = target_dir / document["filename"]
+        doc_id = valid_doc_id(document["document_id"])
+        name = Path(str(document["filename"])).name  # strip any directory parts from the API's filename
+        if not name or name.startswith("."):
+            raise ValueError(f"unsafe filename for {doc_id}")
+        if document["download_path"] != f"/api/{self.dataset}/documents/{doc_id}":
+            raise ValueError(f"unexpected download_path for {doc_id}")
+        target_dir = (self.doc_dir / doc_id).resolve()
+        target = (target_dir / name).resolve()
+        if target.parent != target_dir or target_dir.parent != self.doc_dir.resolve():
+            raise ValueError("document path escapes the cache directory")
         if target.exists():
             return target
         target_dir.mkdir(parents=True, exist_ok=True)
