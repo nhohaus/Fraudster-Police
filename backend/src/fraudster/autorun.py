@@ -54,7 +54,14 @@ DDL = [
 ALIVE_SECONDS = 300  # a running job writes an event at least every few minutes; silence longer than this = gone
 
 PER_LEAD = 2
-WORKERS = 4
+WORKERS = 10          # most leads worked on at once (early on, when many people are still missing)
+MIN_WORKERS = 2       # at the end: few leads in flight, so little work starts after the target is reached
+
+
+def workers_for(missing: int) -> int:
+    """Parallelism follows how many people are still missing: ~2 leads per missing person, 2..10.
+    Document requests stay under the organisers' rate limit through the one shared, throttled client."""
+    return max(MIN_WORKERS, min(WORKERS, 2 * max(0, missing)))
 MIN_CONFIDENCE = 0.6
 
 
@@ -134,10 +141,11 @@ def accused_people(dataset: str) -> dict[str, int | None]:
         dataset, "SELECT person_id, argMax(correct, at) AS correct FROM run_accusations WHERE person_id != '' GROUP BY person_id")}
 
 
-def _examined_leads(dataset: str, run_id: str) -> set[tuple[str, str]]:
-    """Leads already worked on in other investigations (their documents and verdicts exist)."""
+def _examined_leads(dataset: str, job_id: str) -> set[tuple[str, str]]:
+    """Leads already worked on in earlier investigations, including earlier ones in the same run, so a stopped or
+    interrupted run that is started again continues where it left off."""
     return {(r["lead_type"], r["lead_id"]) for r in query_dicts(
-        dataset, "SELECT DISTINCT lead_type, lead_id FROM run_leads WHERE run_id != {r:String}", {"r": run_id})}
+        dataset, "SELECT DISTINCT lead_type, lead_id FROM run_leads WHERE job_id != {j:String}", {"j": job_id})}
 
 
 def _plan(job: Job) -> list[dict]:
@@ -147,7 +155,7 @@ def _plan(job: Job) -> list[dict]:
     With new_only, people already accused and leads examined in earlier investigations are skipped."""
     n = int(job.params["max_leads"])
     skip_people = set(accused_people(job.dataset)) if job.params.get("new_only") else set()
-    skip_leads = _examined_leads(job.dataset, job.run_id) if job.params.get("new_only") else set()
+    skip_leads = _examined_leads(job.dataset, job.job_id) if job.params.get("new_only") else set()
     people = query_dicts(job.dataset, """
         SELECT 'person' AS lead_type, person_id AS lead_id, name AS lead_name, score FROM person_scores
         WHERE NOT is_processor AND NOT control_breach_only ORDER BY score DESC LIMIT {n:UInt32}""", {"n": n})
@@ -303,9 +311,10 @@ def _run(job: Job) -> None:
         results, found, active = [], set(), {}
         with ThreadPoolExecutor(WORKERS) as pool:
             while queue or active:
-                # Start new leads only while we still need people and have units left.
-                while (queue and len(active) < WORKERS and len(found) < target and job.budget_left > 0
-                       and not job.stop_requested()):
+                # Start new leads only while we still need people (and have units, if a budget was set).
+                # Parallelism shrinks as the last people are found.
+                while (queue and len(active) < workers_for(target - len(found)) and len(found) < target
+                       and job.budget_left > 0 and not job.stop_requested()):
                     lead = queue.pop(0)
                     active[pool.submit(_work_lead, job, shared, lead)] = lead
                 if not active:
@@ -325,13 +334,19 @@ def _run(job: Job) -> None:
                     except Exception as e:  # noqa: BLE001 - one bad lead must not stop the investigation
                         job.event(f"{lead['lead_name']}: failed ({e})")
                     job.bump(leads_done=1)
+                    # Live report: rewrite the findings after every lead so people can start reviewing.
+                    try:
+                        job.progress.update(_conclude(job.dataset, job.run_id, job.job_id, results))
+                    except Exception as e:  # noqa: BLE001 - the final write-up will try again
+                        job.event(f"live report not updated ({e})")
+                    job.progress["parallel"] = workers_for(target - len(found))
                     job.save("running", "investigating")
         stopped = job.stop_requested()
         why = ("stopped by a person" if stopped else "target reached" if len(found) >= target
                else "budget used up" if job.budget_left <= 0 else "no leads left")
         job.event(f"Stopped looking: {why}. Writing up {len(results)} leads.")
         job.save("running", "concluding")
-        job.bump(**_conclude(job.dataset, job.run_id, job.job_id, results))
+        job.progress.update(_conclude(job.dataset, job.run_id, job.job_id, results))
         job.event("Done. Review the suggested accusations.")
         job.save("stopped" if stopped else "done", "done")
     except Exception as e:  # noqa: BLE001

@@ -7,7 +7,7 @@ import type { Run } from './runStore'
 type Job = {
   job_id?: string; status: 'none' | 'running' | 'done' | 'failed' | 'stalled' | 'stopped'; phase?: string; started_at?: string; updated_at?: string
   params?: { budget: number | null; max_leads: number; target?: number }
-  progress?: { target?: number; found?: number; leads_total: number; leads_done: number; units_used: number; real_units: number; documents: number
+  progress?: { parallel?: number; target?: number; found?: number; leads_total: number; leads_done: number; units_used: number; real_units: number; documents: number
     suggested: number; review: number; dismissed: number; events: { at: string; text: string }[] }
 }
 type Team = { confirmed: number; wrong: number; pending: number; people_to_find: number }
@@ -97,12 +97,12 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
           <div className="progress-top">
             <span className="spinner" />
             <b>{phaseLabel[job.phase ?? ''] ?? 'Working'}</b>
-            <span className="muted">{p.found ?? 0} of {p.target ?? '…'} people found · {p.leads_done} of {p.leads_total} leads examined · {p.units_used} units used</span>
+            <span className="muted">{p.found ?? 0} of {p.target ?? '…'} people found · {p.leads_done} of {p.leads_total} leads examined · {p.units_used} units used{p.parallel ? ` · ${p.parallel} leads at a time` : ''}</span>
           </div>
           <div className="bigbar"><i style={{ width: `${p.target ? Math.max(3, ((p.found ?? 0) / p.target) * 100) : 3}%` }} /></div>
           <div className="bigbar thin"><i style={{ width: `${p.leads_total ? Math.min(100, (p.leads_done / p.leads_total) * 100) : 0}%` }} /></div>
           <ul className="feed">{[...p.events].reverse().slice(0, 8).map((e, i) => <li key={i}><span className="muted">{e.at}</span> {e.text}</li>)}</ul>
-          <div className="cc-actions"><p className="hint" style={{ margin: 0 }}>You can leave this page; the investigation keeps running.</p>
+          <div className="cc-actions"><p className="hint" style={{ margin: 0 }}>Findings appear below as soon as they are found: open them while the rest is checked. You can leave this page.</p>
             <span className="spacer" /><button className="btn" onClick={stop}>Stop</button></div>
         </div>
       )}
@@ -128,7 +128,7 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
         </div>
       )}
 
-      {suggested.length > 0 && <Section title="Suggested accusations" hint="they acted and the money is tied to them, both shown by documents">
+      {suggested.length > 0 && <Section title={running ? 'Suggested accusations · found so far' : 'Suggested accusations'} hint={running ? 'the run is still checking other leads; new findings appear here' : 'they acted and the money is tied to them, both shown by documents'}>
         {suggested.map(c => <CaseCard key={c.case_id} c={c} onOpen={() => setOpenCase(c.case_id)} />)}
       </Section>}
 

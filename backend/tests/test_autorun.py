@@ -36,3 +36,10 @@ def test_money_received_without_acting_goes_to_review():
     a["knowledge"] = {"met": False}
     verdict, reason = autorun._verdict(a)
     assert verdict == "review" and "acted" in reason
+
+
+def test_parallelism_shrinks_as_people_are_found():
+    assert autorun.workers_for(20) == 10
+    assert autorun.workers_for(3) == 6
+    assert autorun.workers_for(1) == 2
+    assert autorun.workers_for(0) == 2
