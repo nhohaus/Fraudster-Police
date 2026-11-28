@@ -29,6 +29,7 @@ import traceback
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
+from itertools import zip_longest
 
 from . import evidence, investigator, runs, trial
 from .config import settings
@@ -150,36 +151,146 @@ def _examined_leads(dataset: str, job_id: str) -> set[tuple[str, str]]:
         dataset, "SELECT DISTINCT lead_type, lead_id FROM run_leads WHERE job_id != {j:String}", {"j": job_id})}
 
 
+def _examined_entries(dataset: str, job_id: str) -> set[str]:
+    """Entries requested by leads of earlier investigations (each lead requests its first `spent` entries)."""
+    out: set[str] = set()
+    for r in query_dicts(dataset, "SELECT result FROM run_leads FINAL WHERE job_id != {j:String}", {"j": job_id}):
+        res = json.loads(r["result"])
+        out.update(res.get("entries", [])[: int(res.get("spent") or 0)])
+    return out
+
+
+COVERAGE_ROUNDS = 3  # the top hypotheses of every fraud branch are planned before anything else
+
+
+def _order(streams: list[list[dict]], head: int) -> list[dict]:
+    """Coverage first, then score: the first `head` items of every stream round-robin (so a big branch such as
+    Billing cannot crowd out the one stock write-off or price-drift hypothesis), then the first stream (leads by
+    person / counterparty score) alternating with the remaining hypotheses, still round-robin by branch: branch
+    scores are not comparable (expense rules weigh less than billing rules), ranks within a branch are."""
+    out = [s[i] for i in range(head) for s in streams if i < len(s)]
+    by_score = streams[0][head:] if streams else []
+    tails = [s[head:] for s in streams[1:]]
+    rest = [t[i] for i in range(max(map(len, tails), default=0)) for t in tails if i < len(t)]
+    for i in range(max(len(by_score), len(rest))):
+        out += [x[i] for x in (by_score, rest) if i < len(x)]
+    return out
+
+
+def plan_leads(streams: list[list[dict]], n: int, skip_people: set[str], skip_leads: set[tuple[str, str]],
+               skip_entries: set[str], head: int = COVERAGE_ROUNDS) -> list[dict]:
+    """Merge lead streams into one plan of at most n leads (pure: no database, so it is unit-tested).
+
+    streams: streams[0] = leads by person / counterparty score; then one stream per fraud branch (from
+             `hypotheses`, best first). Items: {lead_type, lead_id, lead_name, score, branches, entries}.
+    One lead per target: a target reached again through another branch gets that branch's best entry as its
+    second entry (the second unit then tests the other scheme rather than a weaker entry of the same one).
+    No two leads start with the same entry.
+    new_only (skip_*): people already accused are skipped and entries requested by earlier leads are dropped.
+    A target examined before is not lost: it comes back in a second tier after every fresh target, but only
+    with an entry nobody has tested yet (the earlier lead may have requested the wrong entry, e.g. the expense
+    claim of a person whose scheme runs through a supplier)."""
+    def usable(h: dict) -> dict | None:
+        if h["lead_type"] == "person" and h["lead_id"] in skip_people:
+            return None
+        # Document-actor leads re-read entries already held on purpose (free): only they bypass skip_entries.
+        entries = [e for e in h.get("entries", []) if e and (h.get("reuse_held") or e not in skip_entries)]
+        return {**h, "entries": entries, "branches": list(h.get("branches", []))} if entries else None
+
+    tiers: list[list[list[dict]]] = [[], []]  # fresh targets, then targets examined before
+    for stream in streams:
+        kept = [u for u in map(usable, stream) if u]
+        # Document-actor leads cost no units, so they stay in the first tier even if the person was examined.
+        again = [(h["lead_type"], h["lead_id"]) in skip_leads and not h.get("reuse_held") for h in kept]
+        tiers[0].append([h for h, a in zip(kept, again, strict=True) if not a])
+        tiers[1].append([h for h, a in zip(kept, again, strict=True) if a])
+
+    leads: dict[tuple[str, str], dict] = {}
+    seen: set[str] = set()
+    for h in [*_order(tiers[0], head), *_order(tiers[1], head)]:
+        key = (h["lead_type"], h["lead_id"])
+        entries = [e for e in h["entries"] if e not in seen]
+        if not entries:
+            continue
+        if key in leads:
+            lead = leads[key]
+            lead["entries"] = list(dict.fromkeys([lead["entries"][0], entries[0], *lead["entries"][1:], *entries[1:]]))
+            lead["branches"] += [b for b in h["branches"] if b not in lead["branches"]]
+        else:
+            leads[key] = {**h, "entries": entries}
+        seen.add(entries[0])  # the first entry is what gets requested: never test it twice under two leads
+    return list(leads.values())[:n]
+
+
+def _document_actors(dataset: str) -> list[dict]:
+    """People the documents we already hold show ACTING (changed bank details, created a record, onboarded a
+    supplier, accepted their own order, reactivated a leaver, claimed more than the receipt), from the free
+    rule-based `hard_links`. Many have no ledger score at all: the clerk is on the ledger line, the person behind
+    it only in the documents (processors included: a documented act outweighs volume). Their entries are held already, so re-assessing them for this person costs no units;
+    their scored picks (if any) come after. Ranked by distinct kinds of act, then entries."""
+    try:
+        rows = query_dicts(dataset, """
+            SELECT extract(h.person_hint, 'p-[0-9]+') AS pid, any(p.name) AS name,
+                   uniqExact(h.link_type) AS kinds, groupUniqArray(h.transaction_id) AS txs
+            FROM hard_links h JOIN people p ON p.person_id = extract(h.person_hint, 'p-[0-9]+')
+            WHERE h.link_type IN {t:Array(String)}
+            GROUP BY pid ORDER BY kinds DESC, length(txs) DESC, pid""", {"t": sorted(ACTOR_LINKS)})
+    except Exception:  # noqa: BLE001 - no documents read yet in this database: no such stream
+        return []
+    return [{"lead_type": "person", "lead_id": r["pid"], "lead_name": r["name"], "score": 10.0 * r["kinds"],
+             "branches": ["Document actor"], "entries": sorted(r["txs"])[:3], "reuse_held": True} for r in rows]
+
+
 def _plan(job: Job) -> list[dict]:
-    """Hypotheses: interleave the strongest counterparty and person leads (billing schemes hide behind suppliers;
+    """Hypotheses, one stream per fraud branch (fraud type x target from the `hypotheses` table), plus the
+    strongest counterparty and person leads by score, interleaved as before (billing schemes hide behind suppliers;
     processors are skipped as leads because they collect signals by volume, and so are people whose only ledger
-    signals are control breaches with no money link: never accused on that alone, so not worth units).
-    With new_only, people already accused and leads examined in earlier investigations are skipped."""
+    signals are control breaches with no money link: never accused on that alone, so not worth units; the same
+    holds for the Control override branch). Pattern hypotheses (e.g. stock write-offs, no person or counterparty
+    named) become leads of type 'pattern' with the rule as id.
+    With new_only, people already accused are skipped and entries examined in earlier investigations are not
+    requested again (see plan_leads)."""
     n = int(job.params["max_leads"])
-    skip_people = set(accused_people(job.dataset)) if job.params.get("new_only") else set()
-    skip_leads = _examined_leads(job.dataset, job.job_id) if job.params.get("new_only") else set()
-    people = query_dicts(job.dataset, """
-        SELECT 'person' AS lead_type, person_id AS lead_id, name AS lead_name, score FROM person_scores
-        WHERE NOT is_processor AND NOT control_breach_only ORDER BY score DESC LIMIT {n:UInt32}""", {"n": n})
-    cps = query_dicts(job.dataset, """
-        SELECT 'counterparty' AS lead_type, counterparty AS lead_id, counterparty AS lead_name, score FROM counterparty_scores
-        ORDER BY score DESC LIMIT {n:UInt32}""", {"n": n})
+    new_only = bool(job.params.get("new_only"))
+    skip_people = set(accused_people(job.dataset)) if new_only else set()
+    skip_leads = _examined_leads(job.dataset, job.job_id) if new_only else set()
+    skip_entries = _examined_entries(job.dataset, job.job_id) if new_only else set()
     picks = query_dicts(job.dataset, "SELECT lead_type, lead_id, entry_number FROM pbc_candidates ORDER BY lead_type, lead_id, pick")
     by_lead: dict[tuple, list[str]] = {}
     for p in picks:
         by_lead.setdefault((p["lead_type"], p["lead_id"]), []).append(p["entry_number"])
-    people = [p for p in people if p["lead_id"] not in skip_people]
-    cps = [c for c in cps if ("counterparty", c["lead_id"]) not in skip_leads]
-    people = [p for p in people if ("person", p["lead_id"]) not in skip_leads]
-    leads, seen_entries = [], set()
-    for pair in zip(cps, people, strict=False):
-        for lead in pair:
-            entries = [e for e in by_lead.get((lead["lead_type"], lead["lead_id"]), []) if e not in seen_entries]
-            if entries:
-                lead["entries"] = entries
-                seen_entries.add(entries[0])  # don't test the same entry twice under two leads
-                leads.append(lead)
-    return leads[:n]
+    # People never worth a lead of their own (processors, control-breach-only): same rule for every stream.
+    bystanders = {r["person_id"] for r in query_dicts(job.dataset, """
+        SELECT person_id FROM person_scores WHERE is_processor OR control_breach_only""")}
+
+    hyps = query_dicts(job.dataset, """
+        SELECT acfe_branch, target_type AS lead_type, target_id AS lead_id, target_name AS lead_name, score, entries
+        FROM hypotheses WHERE NOT control_breach_only AND notEmpty(entries)
+        ORDER BY acfe_branch, rank_in_branch""")
+    branches: dict[str, list[dict]] = {}
+    for h in hyps:
+        if h["lead_type"] == "person" and h["lead_id"] in bystanders:
+            continue
+        extra = by_lead.get((h["lead_type"], h["lead_id"]), [])
+        branches.setdefault(h["acfe_branch"], []).append(
+            {"lead_type": h["lead_type"], "lead_id": h["lead_id"], "lead_name": h["lead_name"], "score": h["score"],
+             "branches": [h["acfe_branch"]], "entries": [*h["entries"], *[e for e in extra if e not in h["entries"]]]})
+
+    people = query_dicts(job.dataset, """
+        SELECT 'person' AS lead_type, person_id AS lead_id, name AS lead_name, score FROM person_scores
+        WHERE NOT is_processor AND NOT control_breach_only ORDER BY score DESC""")
+    cps = query_dicts(job.dataset, """
+        SELECT 'counterparty' AS lead_type, counterparty AS lead_id, counterparty AS lead_name, score FROM counterparty_scores
+        ORDER BY score DESC""")
+    # No LIMIT before the new_only filters and zip_longest, not zip: a plain zip stopped at the shorter list, so
+    # once the people ran out most counterparties (incl. the unlisted wire payees) were never planned.
+    scored = [lead for pair in zip_longest(cps, people) for lead in pair if lead]
+    for lead in scored:
+        lead["entries"] = by_lead.get((lead["lead_type"], lead["lead_id"]), [])
+        lead["branches"] = ["Score"]
+    # The score stream goes first so the strongest leads by score still start the run.
+    return plan_leads([scored, _document_actors(job.dataset), *branches.values()], n, skip_people, skip_leads,
+                      skip_entries)
 
 
 def _request(job: Job, client_: PbcClient, tx: str) -> bool:
