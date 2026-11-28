@@ -1,10 +1,11 @@
 """Full automated investigation for one run, driven by how many people we need to find. Never accuses.
 
-    start(dataset, run_id, target=6, budget=30)   # returns at once; the work runs in a background thread
+    start(dataset, run_id, target=3)   # returns at once; the work runs in a background thread
 
-It works down the ranked leads (4 at a time) until `target` different people are suggested for accusation,
-the unit budget is spent, or the leads run out. Practice has 6 people to find, the Final 20; about 5 units per
-person is the budget guideline.
+It works down the ranked leads (4 at a time) until `target` NEW people are suggested for accusation or the
+leads run out. No unit budget by default (it only cut runs short); the client's hard cap still applies.
+By default it skips people the team already accused and leads examined in earlier investigations, so a new
+run explores new ground and finds the people still missing (Practice 6 in total, Final 20).
 
 Phases (progress is written to `run_jobs`, results to `run_cases`, so any instance and the UI can follow):
   1. plan     - choose hypotheses: top person and counterparty leads with their best entries to request
@@ -83,7 +84,8 @@ class Job:
         self.lock = threading.Lock()
         self.started = _now()
         used = int(runs.get(dataset, run_id)["run_units"])
-        self.budget_left = max(0, int(params["budget"]) - used)
+        budget = params.get("budget")
+        self.budget_left = max(0, int(budget) - used) if budget else 10**9  # no budget: only the client's hard cap
         self.progress = {"target": int(params.get("target", 0)), "found": 0, "leads_total": 0, "leads_done": 0, "units_used": 0, "real_units": 0, "documents": 0,
                          "suggested": 0, "review": 0, "dismissed": 0, "events": []}
         self.status, self.phase = "running", "plan"
@@ -126,11 +128,26 @@ class Job:
 
 
 # ---------- phases ----------
+def accused_people(dataset: str) -> dict[str, int | None]:
+    """People the team already accused (any run) -> latest result (1 correct, 0 wrong, None pending)."""
+    return {r["person_id"]: r["correct"] for r in query_dicts(
+        dataset, "SELECT person_id, argMax(correct, at) AS correct FROM run_accusations WHERE person_id != '' GROUP BY person_id")}
+
+
+def _examined_leads(dataset: str, run_id: str) -> set[tuple[str, str]]:
+    """Leads already worked on in other investigations (their documents and verdicts exist)."""
+    return {(r["lead_type"], r["lead_id"]) for r in query_dicts(
+        dataset, "SELECT DISTINCT lead_type, lead_id FROM run_leads WHERE run_id != {r:String}", {"r": run_id})}
+
+
 def _plan(job: Job) -> list[dict]:
     """Hypotheses: interleave the strongest counterparty and person leads (billing schemes hide behind suppliers;
     processors are skipped as leads because they collect signals by volume, and so are people whose only ledger
-    signals are control breaches with no money link: never accused on that alone, so not worth units)."""
+    signals are control breaches with no money link: never accused on that alone, so not worth units).
+    With new_only, people already accused and leads examined in earlier investigations are skipped."""
     n = int(job.params["max_leads"])
+    skip_people = set(accused_people(job.dataset)) if job.params.get("new_only") else set()
+    skip_leads = _examined_leads(job.dataset, job.run_id) if job.params.get("new_only") else set()
     people = query_dicts(job.dataset, """
         SELECT 'person' AS lead_type, person_id AS lead_id, name AS lead_name, score FROM person_scores
         WHERE NOT is_processor AND NOT control_breach_only ORDER BY score DESC LIMIT {n:UInt32}""", {"n": n})
@@ -141,6 +158,9 @@ def _plan(job: Job) -> list[dict]:
     by_lead: dict[tuple, list[str]] = {}
     for p in picks:
         by_lead.setdefault((p["lead_type"], p["lead_id"]), []).append(p["entry_number"])
+    people = [p for p in people if p["lead_id"] not in skip_people]
+    cps = [c for c in cps if ("counterparty", c["lead_id"]) not in skip_leads]
+    people = [p for p in people if ("person", p["lead_id"]) not in skip_leads]
     leads, seen_entries = [], set()
     for pair in zip(cps, people, strict=False):
         for lead in pair:
@@ -274,7 +294,10 @@ def _run(job: Job) -> None:
         queue = _plan(job)
         target = int(job.params["target"])
         job.progress["leads_total"] = len(queue)
-        job.event(f"Looking for {target} people across up to {len(queue)} leads; budget {job.budget_left} units")
+        skipped = set(accused_people(job.dataset)) if job.params.get("new_only") else set()
+        budget_text = f"budget {job.budget_left} units" if job.params.get("budget") else "no unit limit"
+        job.event(f"Looking for {target} new people across up to {len(queue)} leads; {budget_text}"
+                  + (f"; skipping {len(skipped)} people already accused" if skipped else ""))
         job.save("running", "investigating")
         shared = PbcClient(job.dataset)  # one client: one rate limiter for all workers
         results, found, active = [], set(), {}
@@ -295,7 +318,7 @@ def _run(job: Job) -> None:
                         results.append(r)
                         verdict, _ = _verdict(r["assessment"])
                         pid = r["assessment"].get("responsible_person_id")
-                        if verdict == "suggested" and pid and pid not in found:
+                        if verdict == "suggested" and pid and pid not in found and pid not in skipped:
                             found.add(pid)
                             job.progress["found"] = len(found)
                             job.event(f"Found {len(found)} of {target}: {r['assessment'].get('responsible_name')}")
@@ -316,12 +339,13 @@ def _run(job: Job) -> None:
         job.save("failed", "failed", traceback.format_exc()[-2000:])
 
 
-def start(dataset: str, run_id: str, target: int = 6, budget: int = 30, max_leads: int = 60) -> dict:
+def start(dataset: str, run_id: str, target: int = 3, budget: int | None = None, max_leads: int = 120,
+          new_only: bool = True) -> dict:
     ensure(dataset)
     if status(dataset, run_id).get("status") == "running":
         return status(dataset, run_id)
     job = Job(dataset, run_id, {"target": target, "budget": budget, "max_leads": max_leads, "per_lead": PER_LEAD,
-                                "workers": WORKERS})
+                                "workers": WORKERS, "new_only": new_only})
     threading.Thread(target=_run, args=(job,), daemon=True, name=f"autorun-{job.job_id}").start()
     return status(dataset, run_id)
 

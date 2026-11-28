@@ -116,21 +116,26 @@ def accusations_sync(dataset: str | None = None):
 
 # ---------- full automated investigation ----------
 class InvestigateBody(BaseModel):
-    target: int = Field(6, ge=1, le=40, description="people to find (Practice 6, Final 20)")
-    budget: int = Field(30, ge=1, le=400)
-    max_leads: int = Field(60, ge=1, le=120)
+    target: int = Field(3, ge=1, le=40, description="new people to find (Practice 6, Final 20 in total)")
+    budget: int | None = Field(None, ge=1, le=2000, description="optional unit cap; none by default")
+    max_leads: int = Field(120, ge=1, le=300)
+    new_only: bool = Field(True, description="skip people already accused and leads examined before")
 
 
 @router.post("/runs/{run_id}/investigate")
 def investigate(run_id: str, body: InvestigateBody, dataset: str | None = None):
     """Start the whole investigation in the background. It requests documents within the budget but never accuses."""
-    return autorun.start(_ds(dataset), run_id, body.target, body.budget, body.max_leads)
+    return autorun.start(_ds(dataset), run_id, body.target, body.budget, body.max_leads, body.new_only)
 
 
 @router.get("/runs/{run_id}/investigation")
 def investigation(run_id: str, dataset: str | None = None):
     d = _ds(dataset)
-    return {"job": autorun.status(d, run_id), "cases": autorun.cases(d, run_id)}
+    accused = autorun.accused_people(d)
+    team = {"confirmed": sum(1 for v in accused.values() if v == 1), "wrong": sum(1 for v in accused.values() if v == 0),
+            "pending": sum(1 for v in accused.values() if v is None),
+            "people_to_find": 20 if d == "final" else 6}
+    return {"job": autorun.status(d, run_id), "cases": autorun.cases(d, run_id), "team": team}
 
 
 @router.post("/runs/{run_id}/investigation/stop")

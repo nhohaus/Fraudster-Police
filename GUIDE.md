@@ -61,8 +61,10 @@ A **run** is a fresh attempt. Use one whenever you want to try a different appro
 
 The **Investigation** page is the start screen.
 
-1. Pick or create a run (top bar), then **Start investigation** with a unit budget (e.g. 30 on Practice, about 100 for
-   the whole Final) and how many leads to look at.
+1. Pick or create a run (top bar), then **Start investigation**. It shows how many people the team has confirmed so
+   far and suggests how many are still missing (Practice has 6 in total, the Final 20). With **Only new people and
+   leads** (on by default) it skips people already accused and leads examined before, so it explores new ground.
+   There is no unit budget: it runs until it has found that many new people or runs out of leads.
 2. The AI works on its own for about 10–15 minutes, several leads at once: it picks the most promising people and
    suppliers, requests the documents of one entry each (a second one only if needed), reads them and decides who is
    responsible. You can watch the progress or leave the page.

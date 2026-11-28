@@ -358,3 +358,4 @@ button.casecard:hover { border-color: var(--accent); }
 @media (max-width: 860px) { .cp-checks { grid-template-columns: 1fr; } .cp-title { flex-wrap: wrap; } }
 .dr-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dr-title .tag { margin: 0; }
+.teamline { margin: 8px 0 0; font-size: 13px; }

@@ -6,10 +6,11 @@ import type { Run } from './runStore'
 
 type Job = {
   job_id?: string; status: 'none' | 'running' | 'done' | 'failed' | 'stalled' | 'stopped'; phase?: string; started_at?: string; updated_at?: string
-  params?: { budget: number; max_leads: number; target?: number }
+  params?: { budget: number | null; max_leads: number; target?: number }
   progress?: { target?: number; found?: number; leads_total: number; leads_done: number; units_used: number; real_units: number; documents: number
     suggested: number; review: number; dismissed: number; events: { at: string; text: string }[] }
 }
+type Team = { confirmed: number; wrong: number; pending: number; people_to_find: number }
 type Case = {
   case_id: string; lead_type: string; lead_id: string; lead_name: string; verdict: 'suggested' | 'review' | 'dismissed'
   person_id: string; person_name: string; title: string; confidence: number; reason: string; assessment: Assessment & { headline?: string }; entries: string[]; accused?: number | null
@@ -23,29 +24,16 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
   const runId = run?.run_id ?? 'baseline'
   const [job, setJob] = useState<Job>({ status: 'none' })
   const [cases, setCases] = useState<Case[]>([])
-  const [target, setTarget] = useState(6)
-  const [budget, setBudget] = useState(run?.unit_budget || 30)
-  const [budgetEdited, setBudgetEdited] = useState(false)
-  const [dataset, setDataset] = useState('practice')
-  const [noLimit, setNoLimit] = useState(false)
-  const NO_LIMIT = 400
-  const UNITS_PER_PERSON = 5
-
-  useEffect(() => {  // Practice has 6 people to find, the Final 20
-    get<{ dataset: string }>('/api/health').then(h => {
-      setDataset(h.dataset)
-      const t = h.dataset === 'final' ? 20 : 6
-      setTarget(t)
-      if (!run?.unit_budget) setBudget(t * UNITS_PER_PERSON)
-    }).catch(() => {})
-  }, [run?.unit_budget])
-  const changeTarget = (t: number) => { setTarget(t); if (!budgetEdited) setBudget(t * UNITS_PER_PERSON) }
+  const [target, setTarget] = useState(3)
+  const [targetEdited, setTargetEdited] = useState(false)
+  const [newOnly, setNewOnly] = useState(true)
+  const [team, setTeam] = useState<Team | null>(null)
   const [openCase, setOpenCase] = useState<string | null>(null)
   const [showDismissed, setShowDismissed] = useState(false)
   const [err, setErr] = useState('')
 
-  const load = useCallback(() => get<{ job: Job; cases: Case[] }>(`/api/runs/${runId}/investigation`)
-    .then(r => { setJob(r.job); setCases(r.cases) }).catch(e => setErr(String(e))), [runId])
+  const load = useCallback(() => get<{ job: Job; cases: Case[]; team: Team }>(`/api/runs/${runId}/investigation`)
+    .then(r => { setJob(r.job); setCases(r.cases); setTeam(r.team) }).catch(e => setErr(String(e))), [runId])
   useEffect(() => { setJob({ status: 'none' }); setCases([]); load() }, [load])
   useEffect(() => {  // follow a running investigation
     if (job.status !== 'running') return
@@ -58,11 +46,13 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
     try { setJob(await post<Job>(`/api/runs/${runId}/investigation/stop`, {})); load() } catch (e) { setErr(String(e)) }
   }
 
+  const missing = team ? Math.max(1, team.people_to_find - team.confirmed) : 3
+  useEffect(() => { if (!targetEdited) setTarget(newOnly ? missing : (team?.people_to_find ?? 6)) }, [missing, newOnly, team, targetEdited])
+
   async function start() {
-    const units = noLimit ? NO_LIMIT : budget
-    if (!confirm(`Start a full investigation in "${run?.name ?? 'Baseline'}"?\n\nIt works through the leads until it has ${target} people to suggest${noLimit ? ' (no unit limit)' : `, or has used ${units} run units`}. Entries the team already has cost no real units. It never sends an accusation.`)) return
+    if (!confirm(`Start a full investigation in "${run?.name ?? 'Baseline'}"?\n\nIt works through the leads until it has ${target} ${newOnly ? 'new ' : ''}people to suggest, or runs out of leads. Entries the team already has cost no real units. It never sends an accusation.`)) return
     setErr('')
-    try { setJob((await post<Job>(`/api/runs/${runId}/investigate`, { target, budget: units }))) } catch (e) { setErr(String(e)) }
+    try { setJob((await post<Job>(`/api/runs/${runId}/investigate`, { target, new_only: newOnly }))) } catch (e) { setErr(String(e)) }
   }
 
   if (openCase) return <CaseView runId={runId} caseId={openCase} onBack={() => { setOpenCase(null); load() }} onSpent={onSpent} />
@@ -90,13 +80,14 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
             <h2>{job.status === 'none' ? 'Run the whole investigation automatically' : 'Run it again'}</h2>
             <p className="muted">Tell it how many people to find. The AI works through the most promising leads (several at a time),
               requests and reads their documents, decides who is responsible and stops once it has that many suggested
-              accusations or the budget is used. You review and send them. Takes about 10–20 minutes.</p>
+              accusations or runs out of leads. You review and send them. Takes about 10–20 minutes.</p>
+            {team && <p className="teamline">Team so far: <b>{team.confirmed} of {team.people_to_find}</b> confirmed{team.wrong ? `, ${team.wrong} wrong` : ''}{team.pending ? `, ${team.pending} awaiting result` : ''}.</p>}
           </div>
           <div className="start-controls">
-            <label>People to find<input className="search" inputMode="numeric" value={target} onChange={e => changeTarget(Number(e.target.value.replace(/\D/g, '')) || 0)} /></label>
-            <label>Unit budget<input className="search" inputMode="numeric" value={noLimit ? '∞' : budget} disabled={noLimit} onChange={e => { setBudgetEdited(true); setBudget(Number(e.target.value.replace(/\D/g, '')) || 0) }} /></label>
-            {dataset === 'practice' && <label className="nolimit" title="Practice units don't count for judging"><input type="checkbox" checked={noLimit} onChange={e => setNoLimit(e.target.checked)} /> No unit limit</label>}
-            <button className="btn primary big" onClick={start} disabled={(!budget && !noLimit) || !target}>Start investigation</button>
+            <label>{newOnly ? 'New people to find' : 'People to find'}<input className="search" inputMode="numeric" value={target} onChange={e => { setTargetEdited(true); setTarget(Number(e.target.value.replace(/\D/g, '')) || 0) }} /></label>
+            <label className="nolimit" title="Skip people the team already accused and leads examined in earlier investigations">
+              <input type="checkbox" checked={newOnly} onChange={e => setNewOnly(e.target.checked)} /> Only new people and leads</label>
+            <button className="btn primary big" onClick={start} disabled={!target}>Start investigation</button>
           </div>
         </div>
       )}
@@ -106,10 +97,10 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
           <div className="progress-top">
             <span className="spinner" />
             <b>{phaseLabel[job.phase ?? ''] ?? 'Working'}</b>
-            <span className="muted">{p.found ?? 0} of {p.target ?? '…'} people found · {p.leads_done} leads examined · {p.units_used} of {job.params?.budget} units</span>
+            <span className="muted">{p.found ?? 0} of {p.target ?? '…'} people found · {p.leads_done} of {p.leads_total} leads examined · {p.units_used} units used</span>
           </div>
           <div className="bigbar"><i style={{ width: `${p.target ? Math.max(3, ((p.found ?? 0) / p.target) * 100) : 3}%` }} /></div>
-          <div className="bigbar thin"><i style={{ width: `${Math.min(100, (p.units_used / (job.params?.budget || 1)) * 100)}%` }} /></div>
+          <div className="bigbar thin"><i style={{ width: `${p.leads_total ? Math.min(100, (p.leads_done / p.leads_total) * 100) : 0}%` }} /></div>
           <ul className="feed">{[...p.events].reverse().slice(0, 8).map((e, i) => <li key={i}><span className="muted">{e.at}</span> {e.text}</li>)}</ul>
           <div className="cc-actions"><p className="hint" style={{ margin: 0 }}>You can leave this page; the investigation keeps running.</p>
             <span className="spacer" /><button className="btn" onClick={stop}>Stop</button></div>
