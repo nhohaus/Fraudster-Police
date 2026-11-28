@@ -50,7 +50,8 @@ export type StoryEvent = { date: string; who: string; text: string; amount?: num
 const linkVerb: Record<string, string> = {
   BANK_DETAILS_CHANGED_BY: 'changed the bank details', ACCOUNT_KEYED_BY: 'keyed the payee bank account',
   RECORD_CREATED_BY: 'created the record', SUPPLIER_ONBOARDED_BY: 'brought in the supplier', LEAVER_REACTIVATED_BY: 'reactivated a leaver',
-  CONTROL_OVERRIDDEN_BY: 'overrode a control',
+  CONTROL_OVERRIDDEN_BY: 'overrode a control', APPROVAL_SET_BY_OTHER: 'set the approval under someone else’s id',
+  SELF_APPROVAL_RECORDED: 'approved their own entry', CLAIM_SUBMITTED_BY: 'submitted the claim',
 }
 
 export function story(c: CaseLike): StoryEvent[] {
@@ -91,7 +92,7 @@ export function payeeOf(memo = ''): string {
 export type Flow = { account: string; holder: string; holderKnown: boolean; payees: string[]; total: number; entries: { tx: string; date: string; amount: number }[]; keyedBy: string[] }
 
 function accountsOf(s: Step): string[] {
-  const strong = s.hard_links.filter(l => /BANK|ACCOUNT|HOLDER/.test(l.link_type)).flatMap(l => l.detail.match(ACCT) ?? [])
+  const strong = s.hard_links.filter(l => /BANK|ACCOUNT|HOLDER|DIVERTED|PAYEE_IDENTITY/.test(l.link_type)).flatMap(l => l.detail.match(ACCT) ?? [])
   const rest = [...s.hard_links.flatMap(l => l.detail.match(ACCT) ?? []), ...(s.people ?? []).flatMap(p => p.involvement.match(ACCT) ?? []), ...(s.summary.match(ACCT) ?? [])]
   return [...new Set([...strong, ...rest])]
 }
@@ -208,8 +209,8 @@ export function nextStep(reason = '', assessment: Record<string, unknown> = {}, 
 
 // ---------- for and against (adversarial trial) ----------
 export type TrialPoint = { point: string; documents: string[]; ruledOut?: boolean; ruledOutBy: string[]; answer?: string
-  kind?: string; plausibility?: string; wouldRuleOut?: string }
-export type Trial = { pro: TrialPoint[]; contra: TrialPoint[]; conclusion: string; ruling?: string; rounds?: number
+  kind?: string; plausibility?: string; wouldRuleOut?: string; aspect?: string; status?: string }
+export type Trial = { pro: TrialPoint[]; contra: TrialPoint[]; conclusion: string; ruling?: string; rounds?: number; failed?: boolean
   settle?: { entry?: string; what: string; requested?: boolean } }
 
 const str = (...v: unknown[]) => (v.find(x => typeof x === 'string' && x.trim()) as string | undefined) ?? ''
@@ -223,14 +224,16 @@ function point(x: unknown): TrialPoint | null {
   const o = x as Record<string, unknown>
   const text = str(o.point, o.claim, o.argument, o.text, o.statement, o.explanation, o.innocent_explanation)
   if (!text) return null
-  const ruled = o.ruled_out ?? o.refuted ?? o.excluded ?? o.dismissed ?? (o.status === 'ruled_out' ? true : o.status === 'open' ? false : undefined)
+  const status = str(o.status)
+  const ruled = o.ruled_out ?? (status ? status !== 'supported' : undefined) ?? o.refuted ?? o.excluded ?? o.dismissed ?? (o.status === 'ruled_out' ? true : o.status === 'open' ? false : undefined)
   const docs = ids(o.document_ids, o.documents, o.evidence)
   // A defense point's document_ids are the documents that contradict it (empty when it survives).
   const isDefense = 'explanation' in o || 'would_rule_out' in o
   const by = ids(o.ruled_out_by, o.refuted_by, o.rebuttal_document_ids, o.counter_document_ids)
   return { point: text, documents: isDefense ? [] : docs, ruledOut: typeof ruled === 'boolean' ? ruled : undefined,
     ruledOutBy: by.length ? by : isDefense ? docs : [], answer: str(o.ruling, o.rebuttal, o.why, o.answer, o.ruled_out_because, o.reply),
-    kind: str(o.kind) || undefined, plausibility: str(o.plausibility) || undefined, wouldRuleOut: str(o.would_rule_out) || undefined }
+    kind: str(o.kind) || undefined, plausibility: str(o.plausibility) || undefined, wouldRuleOut: str(o.would_rule_out) || undefined,
+    aspect: str(o.aspect) || undefined, status: status || undefined }
 }
 /** Accepts the trial in a few plausible shapes; returns null when absent so nothing renders. */
 export function normalizeTrial(raw: unknown): Trial | null {
@@ -251,8 +254,8 @@ export function normalizeTrial(raw: unknown): Trial | null {
   const ruling = str(verdictWord(t.conclusion) ? t.conclusion : '', j.ruling, j.verdict, j.decision)
   // Innocent explanations nobody contradicted, listed apart by the judge: make sure they show as still open.
   if (Array.isArray(t.surviving)) for (const s of t.surviving.map(point)) if (s && !contra.some(c => c.point === s.point)) contra.push({ ...s, ruledOut: false })
-  if (!pro.length && !contra.length && !conclusion) return null
-  return { pro, contra, conclusion, ruling, rounds: typeof t.rounds === 'number' ? t.rounds : undefined,
+  if (!pro.length && !contra.length && !conclusion && t.failed !== true) return null
+  return { pro, contra, conclusion, ruling, rounds: typeof t.rounds === 'number' ? t.rounds : undefined, failed: t.failed === true,
     settle: settleWhat || settleEntry ? { entry: settleEntry || undefined, what: settleWhat, requested: typeof so.requested === 'boolean' ? so.requested : undefined } : undefined }
 }
 
@@ -266,14 +269,15 @@ export function mockTrial(c: CaseLike): unknown {
     surviving: review ? [{ kind: 'mis_sent_payment', explanation: 'The account holder may be a genuine contractor of the supplier.' }] : [],
     settling_entry: review ? { transaction_id: c.trail[0]?.transaction_id, why: 'Its bank statement would show who holds the receiving account.', requested: false } : null,
     prosecution: [
-      { point: c.checks.knowledge.evidence || 'They changed the payee bank details themselves.', document_ids: d(c.checks.knowledge).slice(0, 2) },
-      { point: c.checks.money_link.evidence || 'The money landed in an account tied to them.', document_ids: d(c.checks.money_link).slice(0, 2) },
+      { aspect: 'act', point: c.checks.knowledge.evidence || 'They changed the payee bank details themselves.', document_ids: d(c.checks.knowledge).slice(0, 2) },
+      { aspect: 'money', point: c.checks.money_link.evidence || 'The money landed in an account tied to them.', document_ids: c.checks.money_link.met ? d(c.checks.money_link).slice(0, 2) : [] },
+      { aspect: 'intent', point: c.checks.concealment.evidence || 'They hid it.', document_ids: d(c.checks.concealment).slice(0, 1) },
     ],
     defense: [
       { kind: 'someone_else_acted', explanation: 'The supplier itself asked for the new bank details; the employee only passed the change on.', plausibility: 'medium',
-        would_rule_out: 'vendor change history', ruled_out: true, ruling: 'The change history shows the employee entered it, with no request on file from the supplier.', document_ids: d(c.checks.concealment).slice(0, 1) },
+        would_rule_out: 'vendor change history', status: 'contradicted', ruled_out: true, ruling: 'The change history shows the employee entered it, with no request on file from the supplier.', document_ids: d(c.checks.concealment).slice(0, 1) },
       { kind: 'mis_sent_payment', explanation: 'The account holder may be a genuine contractor of the supplier.', plausibility: 'low', would_rule_out: 'bank statement of the receiving account',
-        ruled_out: !review, ruling: review ? 'No document says who holds the account.' : 'The registry shows the holder is the employee’s household.', document_ids: review ? [] : d(c.checks.money_link).slice(0, 1) },
+        status: review ? 'supported' : 'contradicted', ruled_out: !review, ruling: review ? 'No document says who holds the account.' : 'The registry shows the holder is the employee’s household.', document_ids: review ? [] : d(c.checks.money_link).slice(0, 1) },
     ],
     rounds: 1, seconds: 0, model: 'mock', at: new Date().toISOString(),
   }

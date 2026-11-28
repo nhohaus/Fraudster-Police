@@ -172,11 +172,13 @@ RIGHT_NEEDED = {  # what an action needs, as words that appear in the access-rig
     "CONTROL_OVERRIDDEN_BY": ("override",),
     "LEAVER_REACTIVATED_BY": ("payroll status", "employee record"),
     "APPROVAL_SET_BY_OTHER": ("journal approval outside workflow",),
+    "SELF_APPROVAL_RECORDED": ("journal approval outside workflow",),
 }
 ACTION_WORDS = {
     "BANK_DETAILS_CHANGED_BY": "changed bank details", "ACCOUNT_KEYED_BY": "keyed a payee bank account",
     "RECORD_CREATED_BY": "created a record", "SUPPLIER_ONBOARDED_BY": "set up a supplier", "CONTROL_OVERRIDDEN_BY": "overrode a control",
     "LEAVER_REACTIVATED_BY": "reactivated a leaver", "APPROVAL_SET_BY_OTHER": "set an approval under someone else's id",
+    "SELF_APPROVAL_RECORDED": "approved their own entry",
 }
 
 
