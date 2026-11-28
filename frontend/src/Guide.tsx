@@ -56,7 +56,7 @@ export default function Guide({ run, onSpent }: { run: Run | undefined; onSpent:
           </button>
           <span className="autobox">
             <select value={autoSteps} onChange={e => setAutoSteps(Number(e.target.value))} disabled={!!busy}>
-              {[2, 3, 5, 10].map(n => <option key={n} value={n}>{n} steps</option>)}
+              {[2, 3, 5].map(n => <option key={n} value={n}>{n} steps</option>)}
             </select>
             <button className="btn" disabled={!!busy || !!pending} onClick={() => {
               if (confirm(`Let the AI run up to ${autoSteps} steps on its own?\n\nIt may request documents (up to the run's budget of ${budget} units) and assess cases. It never sends an accusation.`))
