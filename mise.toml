@@ -80,3 +80,7 @@ run = "uv run --project backend python -m fraudster.load ${DATASET:-practice}"
 [tasks.pipeline]
 description = "Run the detection pipeline (parsing, rules, anomalies, scoring) in ClickHouse. Free."
 run = "uv run --project backend python -m fraudster.pipeline ${DATASET:-practice}"
+
+[tasks.eval]
+description = "Scorecard: where known practice culprits/innocents rank (evaluation only, never used in runs)"
+run = "uv run --project backend python -m fraudster.evaluate ${DATASET:-practice}"

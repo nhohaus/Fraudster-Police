@@ -25,6 +25,31 @@ SELECT payment_entry, 'R02', supplier_name, '',
 FROM (SELECT *, count() OVER (PARTITION BY supplier_name, invoice_base) AS n FROM ap_matched)
 WHERE n > 1 OR invoice_no != invoice_base;
 
+-- R02 (invoice side) an invoice re-entered under an altered number (suffix -1 / R) for a number already
+-- invoiced by the same supplier. The invoice side carries the vendor records, so it is the better request.
+INSERT INTO signals_rules
+SELECT d.entry_number, 'R02', d.supplier_name, '',
+       concat('invoice ', d.invoice_no, ' re-enters ', o.invoice_no, ' (', toString(o.posting_date), ', ', toString(round(o.amount, 2)), ')')
+FROM (SELECT * FROM ap_invoices WHERE kind = 'invoice' AND match(invoice_no, '(-1|R)$')) d
+JOIN (SELECT * FROM ap_invoices WHERE kind = 'invoice') o
+    ON o.supplier_name = d.supplier_name AND o.invoice_no = replaceRegexpOne(d.invoice_no, '(-1|R)$', '');
+
+-- R02b fuzzy duplicate: same supplier, same amount, and an invoice number that is nearly the same
+-- (prefix/suffix added, digits swapped or changed: <= 2 edits on the digits). Recurring fixed fees repeat the
+-- amount with unrelated numbers, so the number similarity is what makes this a duplicate.
+INSERT INTO signals_rules
+WITH inv AS (
+    SELECT entry_number, supplier_name, posting_date, round(amount, 2) AS amt, invoice_no,
+           replaceRegexpAll(invoice_no, '[^0-9]', '') AS digits
+    FROM ap_invoices WHERE kind = 'invoice' AND amount >= 100)
+SELECT b.entry_number, 'R02b', b.supplier_name, '',
+       concat('invoice ', b.invoice_no, ' (', toString(b.posting_date), ') repeats ', a.invoice_no, ' (',
+              toString(a.posting_date), ') for the same ', toString(b.amt))
+FROM inv a JOIN inv b ON a.supplier_name = b.supplier_name AND a.amt = b.amt
+WHERE b.posting_date >= a.posting_date AND a.entry_number != b.entry_number AND a.invoice_no != b.invoice_no
+  AND (b.posting_date > a.posting_date OR a.entry_number < b.entry_number)
+  AND editDistance(a.digits, b.digits) <= 2 AND length(a.digits) >= 4;
+
 -- R03 payment without a matching invoice (prior-year opening payables excluded).
 INSERT INTO signals_rules
 SELECT payment_entry, 'R03', supplier_name, '', concat('no invoice ', invoice_no, ' in ledger or opening items')
@@ -142,6 +167,13 @@ INSERT INTO signals_rules
 SELECT p.entry_number, 'R10d', '', p.employee_id, concat(pe.name, ' (', pe.title, ') has no manager')
 FROM payroll p JOIN people pe ON pe.person_id = p.employee_id
 WHERE pe.manager_id = '' AND NOT pe.unlimited;
+
+-- R10f joined the payroll mid-year (first payslip after the opening month): where ghost employees hide.
+INSERT INTO signals_rules
+SELECT p.entry_number, 'R10f', '', p.employee_id, concat('first payslip ', f.first_period, ', ', toString(f.n), ' payslips since')
+FROM payroll p
+JOIN (SELECT employee_no, min(period) AS first_period, count() AS n FROM payroll GROUP BY employee_no) f USING employee_no
+WHERE f.first_period > (SELECT min(period) FROM payroll) AND p.period = f.first_period;
 
 -- R11 supplier average invoice up every quarter (counterparty level).
 INSERT INTO signals_rules

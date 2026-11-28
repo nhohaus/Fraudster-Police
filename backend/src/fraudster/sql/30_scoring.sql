@@ -10,6 +10,7 @@ INSERT INTO rule_catalog VALUES
 ('R01',  10, 'entry',        'Billing',             'Invoice paid within 7 days (median 31)',           'Discount, short terms'),
 ('R01b', 25, 'counterparty', 'Billing',             'Supplier median payment <= 10 days',              'Contract terms'),
 ('R02',  35, 'entry',        'Billing',             'Same invoice paid twice',                          'Caught and voided'),
+('R02b', 30, 'entry',        'Billing',             'Invoice re-entered under an altered number',       'Genuine repeat order'),
 ('R03',  25, 'entry',        'Billing',             'Payment without matching invoice',                 'Prior-year item'),
 ('R04',  20, 'entry',        'Billing',             '>= 3 invoices in 7 days just under a limit',       'Partial deliveries'),
 ('R05a', 15, 'entry',        'Control override',    'Self-approved',                                    'System auto-approval'),
@@ -26,6 +27,7 @@ INSERT INTO rule_catalog VALUES
 ('R10b', 35, 'entry',        'Payroll',             'Paid after final pay',                             'Late settlement'),
 ('R10c', 25, 'entry',        'Payroll',             'Two payslips in a month',                          'Correction run'),
 ('R10d', 15, 'entry',        'Payroll',             'On payroll without manager',                       'Senior role'),
+('R10f', 10, 'entry',        'Payroll',             'Joined the payroll mid-year',                      'New hire'),
 ('R10e', 30, 'entry',        'Payroll',             'More than one final pay for the same person',      'Corrected final pay'),
 ('R11',  15, 'counterparty', 'Billing',             'Supplier average invoice up every quarter',        'Inflation, volume'),
 ('R12',  30, 'entry',        'Financial statement', 'Year-end sale credited in Jan or unshipped',       'Genuine return'),
@@ -95,11 +97,16 @@ WHERE s.person_id = '' AND s.entry_number != '';
 -- Person score = (distinct rule weights pointing at them + their best entry score), halved for processor roles
 -- (clerks touch every transaction, so they collect signals by volume alone).
 CREATE OR REPLACE TABLE person_scores ENGINE = MergeTree ORDER BY person_id AS
+-- A rule counts fully for someone it names (claimant, payee, owner, sales rep, explicitly named) and half for
+-- someone who only keyed or approved the entry: approvers touch everything, so volume alone must not rank them.
 WITH pr AS (
-    SELECT person_id, sum(weight) AS w, groupArray(rule) AS rules
-    FROM (SELECT DISTINCT person_id, rule, weight FROM person_signals) GROUP BY person_id),
+    SELECT person_id, sum(weight * k) AS w, groupArray(rule) AS rules
+    FROM (SELECT person_id, rule, any(weight) AS weight, max(if(role IN ('preparer', 'approver'), 0.5, 1)) AS k
+          FROM person_signals GROUP BY person_id, rule)
+    GROUP BY person_id),
 best AS (
-    SELECT ps.person_id AS person_id, max(es.score) AS best_entry, argMax(es.entry_number, es.score) AS best_entry_number,
+    SELECT ps.person_id AS person_id, max(es.score * if(ps.role IN ('preparer', 'approver'), 0.5, 1)) AS best_entry,
+           argMax(es.entry_number, es.score) AS best_entry_number,
            uniqExact(ps.entry_number) AS flagged_entries, groupUniqArray(ps.role) AS roles
     FROM person_signals ps LEFT JOIN entry_scores es ON es.entry_number = ps.entry_number GROUP BY ps.person_id)
 SELECT pr.person_id AS person_id, p.name AS name, p.title AS title, p.department AS department,
