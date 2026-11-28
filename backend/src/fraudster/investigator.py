@@ -98,6 +98,12 @@ Method:
 Prefer assessing a lead once its documents are in. Never request an entry already held."""
 
 SYSTEM_ASSESS = """You are a forensic auditor deciding whether the documents prove who is responsible.
+The person an entry is ABOUT (the payee of a payslip, the claimant, the beneficiary of a payment) is not
+automatically the person who DID it. Knowledge means a documented act by them: they keyed or approved it,
+changed bank details, created or reactivated a record, onboarded a supplier, accepted goods, claimed more than
+the receipt. Things recorded about them (timesheets under their name, a payslip issued to them, money landing
+in an account linked to them) are not their acts. If someone else performed the change, name that person as
+responsible when the money is tied to them, or recommend request_more to find the link; never the passive payee.
 Hard link or no accusation: recommend accuse only when a document ties the money to the person, namely an
 account in their name, at their address or held by their household; a registry owner or officer who is the
 person or their household; a record or bank-detail change created by the person; or a claim that exceeds its

@@ -228,6 +228,50 @@ MONEY_LINKS = {"BANK_DETAILS_CHANGED_BY", "RECORD_CREATED_BY", "ACCOUNT_FIRST_PA
                "CLAIM_EXCEEDS_RECEIPT", "SUPPLIER_BANK_CHANGED"}
 
 
+# Hard links that show the person themselves DID something (as opposed to something being recorded about them).
+ACTOR_LINKS = {"BANK_DETAILS_CHANGED_BY", "RECORD_CREATED_BY", "SUPPLIER_BANK_CHANGED", "SUPPLIER_ONBOARDED_BY",
+               "REQUESTED_AND_ACCEPTED", "LEAVER_REACTIVATED_BY", "CLAIM_EXCEEDS_RECEIPT"}
+
+
+def _names(link: dict, pid: str, name: str) -> bool:
+    hint = link.get("person_hint") or ""
+    return bool((pid and pid in hint) or (name and name in hint))
+
+
+def _annotate(dataset: str, results: list[dict]) -> None:
+    """Add who keyed/approved each case's cited entries (one query), so the verdict can check that the
+    responsible person acted rather than only being the payee or beneficiary of an entry."""
+    txs = sorted({t for r in results for t in (r["assessment"].get("transaction_ids") or [])})
+    if not txs:
+        return
+    rows = query_dicts(dataset, """SELECT entry_number, preparer_id, approver_id FROM entries
+                                   WHERE entry_number IN {t:Array(String)}""", {"t": txs})
+    by_tx = {r["entry_number"]: {r["preparer_id"], r["approver_id"]} - {""} for r in rows}
+    for r in results:
+        a = r["assessment"]
+        a["entry_actors"] = sorted(set().union(*[by_tx.get(t, set()) for t in a.get("transaction_ids") or []]))
+
+
+def _acted(a: dict) -> tuple[bool, str]:
+    """Documented act BY the person: keyed/approved a cited entry, or a hard link names them as the one who
+    changed bank details, created a record, onboarded a supplier, accepted goods, reactivated a leaver or claimed
+    more than the receipt. Being the payee/claimant/beneficiary of an entry is not an act."""
+    pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
+    if pid and pid in (a.get("entry_actors") or []):
+        return True, "keyed or approved a cited entry"
+    for link in a.get("hard_links") or []:
+        if link.get("link_type") in ACTOR_LINKS and _names(link, pid, name):
+            return True, link["link_type"]
+    return False, ""
+
+
+def _other_actors(a: dict) -> list[str]:
+    """People the documents show acting, other than the responsible person: where to look instead."""
+    pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
+    return sorted({(link.get("person_hint") or "").split(" (")[0] for link in a.get("hard_links") or []
+                   if link.get("link_type") in ACTOR_LINKS and link.get("person_hint") and not _names(link, pid, name)})
+
+
 def _hard_money_link(a: dict) -> dict | None:
     """A hard document link naming the responsible person, if the extractor found one."""
     pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
@@ -249,6 +293,11 @@ def _verdict(a: dict) -> tuple[str, str]:
         return "dismissed", a.get("reasoning", "")[:300] or "no responsible person found"
     if not a.get("responsible_person_id"):
         return "review", "the person named is not in the staff directory"
+    acted, _ = _acted(a)
+    if "knowledge" in met and "entry_actors" in a and not acted:
+        others = _other_actors(a)
+        return "review", ("the documents only show this person as the payee or beneficiary, not as the one who acted"
+                          + (f"; the documents show {', '.join(others)} acting: investigate them" if others else ""))
     if (a.get("recommendation") == "accuse" and "knowledge" in met and "benefit" in met
             and a.get("confidence", 0) >= MIN_CONFIDENCE):
         return "suggested", f"{len(met)} of 3 checks met: they acted and the money is tied to them; confidence {a.get('confidence', 0):.0%}"
@@ -264,6 +313,7 @@ def _verdict(a: dict) -> tuple[str, str]:
 def _conclude(dataset: str, run_id: str, job_id: str, results: list[dict]) -> dict[str, int]:
     """Merge lead results per responsible person and write run_cases. Returns counts per verdict."""
     rank = {"suggested": 0, "review": 1, "dismissed": 2}
+    _annotate(dataset, results)
     best: dict[str, tuple] = {}  # one case per responsible person; leads without a person stay separate
     for r in results:
         a = r["assessment"]
@@ -324,6 +374,7 @@ def _run(job: Job) -> None:
                     lead = active.pop(f)
                     try:
                         r = f.result()
+                        _annotate(job.dataset, [r])
                         results.append(r)
                         verdict, _ = _verdict(r["assessment"])
                         pid = r["assessment"].get("responsible_person_id")
@@ -418,9 +469,15 @@ def cases(dataset: str, run_id: str) -> list[dict]:
 
 
 def reconclude(dataset: str, run_id: str) -> dict:
-    """Re-sort the latest investigation's saved lead results with the current rules (free: no requests, no AI)."""
+    """Re-sort every finished job of the run from its saved lead results with the current rules (free: no
+    requests, no AI). A job that is still running is left alone; it writes its own findings."""
     j = status(dataset, run_id)
-    if j.get("status") in ("none", "running"):
+    if j.get("status") == "none":
+        return j
+    for row in query_dicts(dataset, """SELECT job_id FROM run_jobs FINAL WHERE run_id = {r:String} AND status != 'running'""",
+                           {"r": run_id}):
+        _conclude(dataset, run_id, row["job_id"], _saved_results(dataset, row["job_id"]))
+    if j.get("status") == "running":
         return j
     counts = _conclude(dataset, run_id, j["job_id"], _saved_results(dataset, j["job_id"]))
     p = j["progress"]

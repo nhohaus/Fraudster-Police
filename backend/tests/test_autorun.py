@@ -11,6 +11,8 @@ def _lead(name, pid, conf, rec="accuse", money=True):
 def test_same_person_equal_confidence_merges_without_crash(monkeypatch):
     inserted = []
     monkeypatch.setattr(autorun, "client", lambda d: type("C", (), {"insert": lambda self, t, rows, column_names: inserted.extend(rows)})())
+    monkeypatch.setattr(autorun, "query_dicts", lambda d, sql, params=None: [
+        {"entry_number": t, "preparer_id": "p-1", "approver_id": ""} for t in (params or {}).get("t", [])])
     counts = autorun._conclude("practice", "r", "j", [_lead("Ann", "p-1", 0.9), _lead("Ann", "p-1", 0.9)])
     assert counts == {"suggested": 1, "review": 0, "dismissed": 0}
     assert len(inserted) == 1
@@ -43,3 +45,20 @@ def test_parallelism_shrinks_as_people_are_found():
     assert autorun.workers_for(3) == 6
     assert autorun.workers_for(1) == 2
     assert autorun.workers_for(0) == 2
+
+
+def test_payee_who_did_not_act_goes_to_review_and_points_to_the_actor():
+    a = _lead("Mei", "p-5", 0.85)["assessment"]
+    a["entry_actors"] = []
+    a["hard_links"] = [
+        {"link_type": "HOLDER_AT_STAFF_ADDRESS", "strength": "hard", "person_hint": "Mei (p-5)", "detail": "household"},
+        {"link_type": "LEAVER_REACTIVATED_BY", "strength": "soft", "person_hint": "Pete (p-6)", "detail": "reactivated"},
+    ]
+    verdict, reason = autorun._verdict(a)
+    assert verdict == "review" and "payee" in reason and "Pete" in reason
+
+
+def test_person_who_keyed_the_entry_counts_as_acting():
+    a = _lead("Cla", "p-7", 0.95)["assessment"]
+    a["entry_actors"] = ["p-7"]
+    assert autorun._verdict(a)[0] == "suggested"
