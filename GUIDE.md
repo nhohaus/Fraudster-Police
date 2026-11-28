@@ -1,0 +1,66 @@
+# Team guide (no coding needed)
+
+This is the short version for everyone on the team. Developers: see [README.md](README.md).
+
+## Open the app
+
+**https://fraudster-police-1050753897745.europe-west4.run.app**
+User `auditor`, password from the team 1Password ("APP_PASSWORD").
+
+## What the app does
+
+The challenge: find the people at Anron Manufacturing who cooked the 2025 books, and prove it with records.
+The app does the first sweep for free. It reads the whole ledger and the company records, checks them against
+known fraud patterns, and ranks who to look at first.
+
+**A high score means "look here first", never "guilty".** The person who typed an entry is often just doing their
+job. The real culprit usually only shows up in the documents (who asked for it, who owns the supplier, and so on).
+
+## How to investigate a lead
+
+1. **Investigate** tab: pick a person (or a company / payee) from the list on the left.
+2. **Why it was flagged**: each reason is labelled Strong, Medium or Weak, with the innocent explanation next to it.
+   Click a reason to see the entries behind it.
+3. **Evidence to request**: up to three entries that would settle it. Click **Open** to see the entry.
+4. In the panel that slides in, **Request** gets the documents (invoices, wire instructions, registry extracts…).
+   Click a document to read it.
+5. **People involved**: who else touched those entries. "Likely bystander" marks clerks doing routine work.
+
+## Units: the one thing to be careful with
+
+Every *new* entry we request documents for costs **1 unit**, and the judges reward using **fewer units**.
+Asking for the same entry again would cost again, so the app remembers everything the team has requested
+and never pays twice. Always request through the app, not through the challenge website.
+
+The top bar shows two numbers:
+
+| Number | What it means |
+|---|---|
+| **Run units** | What the run you are working in has used (see below). |
+| **Team units** | The organisers' counter for the whole team. It only goes up and can't be reset. |
+
+## Runs: try a strategy from an empty start
+
+A **run** is a fresh attempt. Use one whenever you want to try a different approach and compare it fairly
+(for example "only the top 10 leads, one document each" versus "follow the strongest signal only").
+
+- **Runs** tab → *Start a new run*: give it a name and a sentence on what you're trying. You switch to it.
+- A new run **starts empty**: it shows no documents yet.
+- Every entry the run asks for counts as **1 run unit**. That holds even when the team already has those
+  documents, so runs compare fairly, as if each started from zero.
+- If the team already has the documents, the button says **"Add to run · 0 real units"**: no real unit is spent.
+- Switch runs from the **Run** menu in the top bar. Archive runs you no longer need (nothing is deleted).
+- *Compare runs* shows run units, real units, documents and, once we send accusations, people found and
+  units per person found. **Fewer units for the same people found wins.**
+
+## Practice vs Final
+
+- **Practice (Saturday):** small company, 6 people to find. Accusations get an instant right/wrong. Units don't count.
+  Use this to learn which signals actually lead to the right people.
+- **Final (Sunday 09:00–14:00):** much larger company, 20 people. Units count and we only learn results afterwards.
+
+## Changing things
+
+Spotted something confusing, a lead that's obviously wrong, or an idea for a new check? Write it in the team chat,
+or ask Claude in the repo to make the change. Please don't edit files directly on GitHub. Changes go through a
+quick check (tests) and a redeploy before they show up in the app.

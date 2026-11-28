@@ -57,9 +57,9 @@ description = "Build the frontend for production (served by the backend)"
 run = "npm --prefix frontend run build"
 
 [tasks.serve]
-description = "Production-style: backend serves API + built frontend on :8000"
+description = "Production-style: backend serves API + built frontend on localhost:8000 (TLS is Cloud Run's job)"
 depends = ["db", "build"]
-run = "uv run --project backend uvicorn fraudster.app:app --host 0.0.0.0 --port 8000"
+run = "uv run --project backend uvicorn fraudster.app:app --host 127.0.0.1 --port 8000"
 
 [tasks.usage]
 description = "Show metered usage (free call)"

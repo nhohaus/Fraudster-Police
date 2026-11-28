@@ -262,12 +262,18 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--download", action="store_true", help="also download the documents")
     ap.add_argument("--usage", action="store_true")
+    ap.add_argument("--run", default="baseline", help="run to log these requests against (see runs.py)")
     a = ap.parse_args()
     c = PbcClient(a.dataset, dry_run=a.dry_run)
     if a.usage:
         print(json.dumps(c.usage(), indent=1), f"\nlocal spend log: {c.units_spent()} units")
         return
-    for res in c.fetch(a.ids):
+    results = c.fetch(a.ids)
+    if not a.dry_run and results:
+        from . import runs
+        have = runs.requested(c.dataset, a.run)
+        runs.record(c.dataset, a.run, [r for r in results if r.transaction_id not in have])
+    for res in results:
         tag = "cache" if res.from_cache else f"{res.charged_units} unit(s)"
         print(f"{res.transaction_id}: {res.status} [{tag}] {len(res.documents)} docs")
         for d in res.documents:

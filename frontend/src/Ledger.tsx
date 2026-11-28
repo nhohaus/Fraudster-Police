@@ -5,7 +5,7 @@ import { money, sourceLabel } from './format'
 
 type Hit = { entry_number: string; date: string; src: string; doc: string; memo_text: string; amount: string; prep: string; appr: string }
 
-export default function Ledger({ onSpent }: { onSpent: () => void }) {
+export default function Ledger({ runId, onSpent }: { runId: string; onSpent: () => void }) {
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<Hit[]>([])
   const [entry, setEntry] = useState<string | null>(null)
@@ -33,7 +33,7 @@ export default function Ledger({ onSpent }: { onSpent: () => void }) {
           ))}
         </tbody>
       </table>
-      {entry && <EntryDrawer entry={entry} onClose={() => setEntry(null)} onSpent={onSpent} />}
+      {entry && <EntryDrawer entry={entry} runId={runId} onClose={() => setEntry(null)} onSpent={onSpent} />}
     </div>
   )
 }

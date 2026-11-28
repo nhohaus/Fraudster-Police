@@ -8,21 +8,27 @@ export type PbcResult = { transaction_id: string; status: string; documents: Pbc
 
 /** Slide-over with one ledger entry: key facts, its lines and its documents.
  *  Documents already received are free to view; requesting new ones costs 1 metered unit. */
-export default function EntryDrawer({ entry, onClose, onSpent }: { entry: string; onClose: () => void; onSpent: () => void }) {
+type Preview = { needs_confirmation: boolean; results?: PbcResult[]; real_units?: number }
+
+export default function EntryDrawer({ entry, runId, onClose, onSpent }: { entry: string; runId: string; onClose: () => void; onSpent: () => void }) {
   const [lines, setLines] = useState<Line[]>([])
   const [docs, setDocs] = useState<PbcResult | null>(null)
   const [checked, setChecked] = useState(false)
+  const [cached, setCached] = useState(false)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
   useEffect(() => {
-    setLines([]); setDocs(null); setChecked(false); setErr('')
+    setLines([]); setDocs(null); setChecked(false); setCached(false); setErr('')
     get<Line[]>(`/api/ledger/entry/${entry}`).then(setLines).catch(e => setErr(String(e)))
-    post<{ needs_confirmation: boolean; results?: PbcResult[] }>('/api/pbc', { transaction_ids: [entry] })
-      .then(r => { if (!r.needs_confirmation && r.results) setDocs(r.results[0]) })
+    post<Preview>('/api/pbc', { transaction_ids: [entry], run_id: runId })
+      .then(r => {
+        if (!r.needs_confirmation && r.results) setDocs(r.results[0])
+        else setCached(r.real_units === 0)
+      })
       .catch(() => {})
       .finally(() => setChecked(true))
-  }, [entry])
+  }, [entry, runId])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -31,10 +37,13 @@ export default function EntryDrawer({ entry, onClose, onSpent }: { entry: string
   }, [onClose])
 
   async function requestDocs() {
-    if (!confirm(`Request the documents behind ${entry}?\n\nThis costs 1 metered unit.`)) return
+    const msg = cached
+      ? `Add ${entry} to this run?\n\nThe team already has these documents, so no real unit is spent. It counts as 1 run unit.`
+      : `Request the documents behind ${entry}?\n\nThis costs 1 real unit for the team and 1 run unit.`
+    if (!confirm(msg)) return
     setBusy(true)
     try {
-      const r = await post<{ results: PbcResult[] }>('/api/pbc', { transaction_ids: [entry], confirm_spend: true })
+      const r = await post<{ results: PbcResult[] }>('/api/pbc', { transaction_ids: [entry], confirm_spend: true, run_id: runId })
       setDocs(r.results[0]); onSpent()
     } catch (e) { setErr(String(e)) } finally { setBusy(false) }
   }
@@ -81,8 +90,10 @@ export default function EntryDrawer({ entry, onClose, onSpent }: { entry: string
               ) : <p className="muted">No documents held for this entry ({docs.status}).</p>
             ) : (
               <div className="costbox">
-                Not requested yet. The company hands over the paperwork behind this entry on request.
-                <button className="btn primary" disabled={busy} onClick={requestDocs}>{busy ? 'Requesting…' : 'Request · 1 unit'}</button>
+                {cached
+                  ? <span>Not in this run yet. The team already has these documents: adding them is free, but counts as 1 run unit.</span>
+                  : <span>Not requested yet. The company hands over the paperwork behind this entry on request.</span>}
+                <button className="btn primary" disabled={busy} onClick={requestDocs}>{busy ? 'Requesting…' : cached ? 'Add to run · 0 real units' : 'Request · 1 unit'}</button>
               </div>
             )}
           </div>

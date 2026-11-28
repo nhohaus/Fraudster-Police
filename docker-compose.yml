@@ -3,8 +3,9 @@ services:
     image: clickhouse/clickhouse-server:25.8
     container_name: fraudster-clickhouse
     ports:
-      - "8123:8123"   # HTTP
-      - "9000:9000"   # native
+      # Local dev only, passwordless: bind to localhost so it is never reachable from the network.
+      - "127.0.0.1:8123:8123"   # HTTP
+      - "127.0.0.1:9000:9000"   # native
     environment:
       CLICKHOUSE_DB: fraudster
       CLICKHOUSE_USER: default
@@ -22,7 +23,7 @@ services:
   app:
     profiles: ["app"]   # docker compose --profile app up -d --build
     build: .
-    ports: ["8000:8000"]
+    ports: ["127.0.0.1:8000:8000"]
     env_file: .env
     environment:
       CLICKHOUSE_URL: http://clickhouse:8123

@@ -1,19 +1,31 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { get } from './api'
 import Investigate from './Leads'
 import Ledger from './Ledger'
+import Runs from './Runs'
+import { type Run, saveRun, savedRun } from './runStore'
 
 type Usage = { remote: { metered_units: number }; local_units: number; budget: number }
+type View = 'investigate' | 'ledger' | 'runs'
 
 export default function App() {
-  const [view, setView] = useState<'investigate' | 'ledger'>('investigate')
+  const [view, setView] = useState<View>('investigate')
   const [usage, setUsage] = useState<Usage | null>(null)
+  const [runs, setRuns] = useState<Run[]>([])
+  const [runId, setRunId] = useState(savedRun())
 
-  const refreshUsage = () => get<Usage>('/api/usage').then(setUsage).catch(() => {})
-  useEffect(() => { refreshUsage() }, [])
+  const refresh = useCallback(() => {
+    get<Usage>('/api/usage').then(setUsage).catch(() => {})
+    get<Run[]>('/api/runs').then(rs => {
+      setRuns(rs)
+      // A run archived or missing on this device: fall back to the baseline.
+      setRunId(id => (rs.some(r => r.run_id === id) ? id : 'baseline'))
+    }).catch(() => {})
+  }, [])
+  useEffect(() => { refresh() }, [refresh])
 
-  const used = usage?.remote.metered_units ?? 0
-  const budget = usage?.budget ?? 1
+  const switchRun = (id: string) => { setRunId(id); saveRun(id) }
+  const run = runs.find(r => r.run_id === runId)
 
   return (
     <>
@@ -22,14 +34,22 @@ export default function App() {
         <nav className="nav">
           <button className={view === 'investigate' ? 'on' : ''} onClick={() => setView('investigate')}>Investigate</button>
           <button className={view === 'ledger' ? 'on' : ''} onClick={() => setView('ledger')}>Ledger</button>
+          <button className={view === 'runs' ? 'on' : ''} onClick={() => setView('runs')}>Runs</button>
         </nav>
-        <div className="budget" title="Metered units spent by the team on document requests (fewer is better)">
-          Units used <b>{usage ? used : '…'}</b>
-          <span className="bar"><i style={{ width: `${Math.min(100, (used / budget) * 100)}%` }} /></span>
-          <span>budget {usage ? budget : '…'}</span>
+        <div className="runbox" title="The run you are working in. Requests are logged against it.">
+          <span className="muted">Run</span>
+          <select value={runId} onChange={e => switchRun(e.target.value)}>
+            {runs.map(r => <option key={r.run_id} value={r.run_id}>{r.name}</option>)}
+          </select>
+          <span><b>{run?.run_units ?? 0}</b>{run?.unit_budget ? ` / ${run.unit_budget}` : ''} run units</span>
+        </div>
+        <div className="budget" title="The organisers' counter for the whole team. It never resets; fewer is better.">
+          Team units <b>{usage ? usage.remote.metered_units : '…'}</b>
         </div>
       </header>
-      {view === 'investigate' ? <Investigate onSpent={refreshUsage} /> : <Ledger onSpent={refreshUsage} />}
+      {view === 'investigate' && <Investigate key={runId} runId={runId} onSpent={refresh} />}
+      {view === 'ledger' && <Ledger runId={runId} onSpent={refresh} />}
+      {view === 'runs' && <Runs runs={runs} current={runId} onSwitch={switchRun} onChanged={refresh} />}
     </>
   )
 }

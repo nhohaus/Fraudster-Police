@@ -23,7 +23,7 @@ function ScoreDots({ score, max }: { score: number; max: number }) {
   )
 }
 
-export default function Investigate({ onSpent }: { onSpent: () => void }) {
+export default function Investigate({ runId, onSpent }: { runId: string; onSpent: () => void }) {
   const [kind, setKind] = useState<Kind>('person')
   const [leads, setLeads] = useState<Lead[]>([])
   const [rules, setRules] = useState<Record<string, Rule>>({})
@@ -33,6 +33,11 @@ export default function Investigate({ onSpent }: { onSpent: () => void }) {
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [entry, setEntry] = useState<string | null>(null)
   const [err, setErr] = useState('')
+  const [held, setHeld] = useState<Set<string>>(new Set())
+
+  const loadHeld = () => get<{ transaction_id: string }[]>(`/api/runs/${runId}/requests`)
+    .then(rs => setHeld(new Set(rs.map(r => r.transaction_id)))).catch(() => {})
+  useEffect(() => { loadHeld() }, [runId])  // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     get<Rule[]>('/api/rules').then(rs => setRules(Object.fromEntries(rs.map(r => [r.rule, r])))).catch(e => setErr(String(e)))
@@ -187,6 +192,7 @@ export default function Investigate({ onSpent }: { onSpent: () => void }) {
                           <div><b>{sourceLabel(p.source)}</b> <span className="id">{p.entry_number}</span></div>
                           <div className="muted">Tests: {p.rules.map(r => rules[r]?.title ?? r).join(', ')}{p.harmless_hint && ` · already corrected (${p.harmless_hint})`}</div>
                         </span>
+                        {held.has(p.entry_number) ? <span className="tag ok">in this run</span> : null}
                         <button className="btn" onClick={() => setEntry(p.entry_number)}>Open</button>
                       </div>
                     ))}
@@ -214,7 +220,7 @@ export default function Investigate({ onSpent }: { onSpent: () => void }) {
         )}
       </section>
 
-      {entry && <EntryDrawer entry={entry} onClose={() => setEntry(null)} onSpent={onSpent} />}
+      {entry && <EntryDrawer entry={entry} runId={runId} onClose={() => setEntry(null)} onSpent={() => { onSpent(); loadHeld() }} />}
     </div>
   )
 }

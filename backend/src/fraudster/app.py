@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import runs
 from .config import REPO_ROOT, settings
 from .db import query_dicts
 from .leads import router as leads_router
@@ -144,19 +145,70 @@ def record_file(path: str, dataset: str | None = None):
 class PbcRequest(BaseModel):
     transaction_ids: list[str]
     confirm_spend: bool = False  # the UI must explicitly confirm before units are spent
+    run_id: str = runs.BASELINE_ID  # which run this request belongs to (see runs.py)
 
 
 @app.post("/api/pbc")
 def pbc(req: PbcRequest, dataset: str | None = None):
-    c = PbcClient(ds(dataset), dry_run=not req.confirm_spend)
-    new = [t for t in dict.fromkeys(req.transaction_ids) if c.cached(t) is None]
+    """Documents behind entries, scoped to a run.
+
+    Without confirm_spend nothing is requested: it returns what this run already holds, and for the rest
+    whether asking would cost a real unit (never requested by the team) or only a run unit (in our cache).
+    """
+    d = ds(dataset)
+    ids = list(dict.fromkeys(req.transaction_ids))
+    c = PbcClient(d, dry_run=not req.confirm_spend)
+    have = runs.requested(d, req.run_id)
+    new = [t for t in ids if t not in have]
     if new and not req.confirm_spend:
-        return {"needs_confirmation": True, "new_ids": new, "units": len(new)}
+        cached = [t for t in new if c.cached(t) is not None]
+        held = [r.__dict__ | {"raw": None} for r in c.fetch([t for t in ids if t in have])] if len(new) < len(ids) else []
+        return {"needs_confirmation": True, "new_ids": new, "run_units": len(new),
+                "real_units": len(new) - len(cached), "cached_ids": cached, "results": held}
     try:
-        results = c.fetch(req.transaction_ids)
+        results = c.fetch(ids)
     except BudgetExceeded as e:
         raise HTTPException(402, str(e)) from e
+    runs.record(d, req.run_id, [r for r in results if r.transaction_id in new])
     return {"needs_confirmation": False, "results": [r.__dict__ | {"raw": None} for r in results]}
+
+
+# ---------- runs (strategies compared from an empty start) ----------
+class RunCreate(BaseModel):
+    name: str
+    notes: str = ""
+    owner: str = ""
+    unit_budget: int = 0
+
+
+@app.get("/api/runs")
+def runs_list(dataset: str | None = None, include_archived: bool = False):
+    return runs.list_runs(ds(dataset), include_archived)
+
+
+@app.post("/api/runs")
+def runs_create(body: RunCreate, dataset: str | None = None):
+    return runs.create(ds(dataset), body.name, body.notes, body.owner, body.unit_budget)
+
+
+@app.get("/api/runs/{run_id}/requests")
+def runs_requests(run_id: str, dataset: str | None = None):
+    return query_dicts(ds(dataset), """
+        SELECT q.transaction_id AS transaction_id, max(q.at) AS at, max(q.fresh) AS fresh, max(q.documents) AS documents,
+               any(e.source) AS source, any(e.memo) AS memo
+        FROM run_requests q LEFT JOIN entries e ON e.entry_number = q.transaction_id
+        WHERE q.run_id = {r:String} AND q.status = 'ready' GROUP BY q.transaction_id ORDER BY at DESC
+    """, {"r": run_id})
+
+
+@app.post("/api/runs/{run_id}/archive")
+def runs_archive(run_id: str, archived: bool = True, dataset: str | None = None):
+    if run_id == runs.BASELINE_ID:
+        raise HTTPException(400, "the baseline run cannot be archived")
+    try:
+        return runs.archive(ds(dataset), run_id, archived)
+    except KeyError as e:
+        raise HTTPException(404, "unknown run") from e
 
 
 @app.get("/api/documents/{document_id}")

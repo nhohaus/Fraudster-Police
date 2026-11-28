@@ -2,6 +2,7 @@
 
 An AI investigation tool for the **Audit Clue** challenge (Cortea track, Big Berlin Hack): follow the money,
 find who cooked the books, and prove it from the records. Challenge notes are in [CHALLENGE.md](CHALLENGE.md).
+**Not a developer? Start with [GUIDE.md](GUIDE.md).**
 
 **Stack:** ClickHouse (ledger analytics) · Gemini (document understanding + reasoning) ·
 Gradium (voice Q&A over a case) · Aikido (security scanning) · FastAPI · React/Vite · mise.
@@ -49,6 +50,14 @@ Every transaction ID we request costs **1 metered unit, every time**, and the Fi
 uv run --project backend python -m fraudster.pbc_client GJ-2025-0008743 --dry-run   # what would it cost?
 uv run --project backend python -m fraudster.pbc_client GJ-2025-0008743 --download  # spend + fetch files
 ```
+
+## Runs (compare strategies)
+
+A run is our own bookkeeping on top of the organisers' counter, which never resets (`backend/src/fraudster/runs.py`):
+a run only sees documents requested in it; each distinct entry it requests counts as 1 *run unit* even when
+served from our shared cache, so strategies compare as if starting empty; real units are spent only on the
+team's first request for an entry. Runs store the rule weights and code version they started with. Use the
+**Runs** tab, or `--run <run_id>` on `fraudster.pbc_client`. Tables: `runs`, `run_requests`, `run_accusations`.
 
 ## Layout
 
