@@ -16,9 +16,10 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
 
-from . import hard_links
+from . import hard_links, runs
 from .config import settings
 from .db import query_dicts
+from .download import ensure_records
 
 router = APIRouter(prefix="/api")
 PID = re.compile(r"p-\d{5}")
@@ -38,10 +39,12 @@ def _ds(dataset: str | None) -> str:
     d = dataset or settings().dataset
     if d not in ("practice", "final"):
         raise HTTPException(400, "dataset must be practice or final")
+    ensure_records(d)
     return d
 
 
 def _records(dataset: str) -> Path:
+    ensure_records(dataset, wait=30)
     return settings().data_dir / dataset / "records"
 
 
@@ -137,9 +140,9 @@ def org(run_id: str, dataset: str | None = None):
         SELECT person_id, argMax(verdict, multiIf(verdict = 'suggested', 3, verdict = 'review', 2, 1)) AS v
         FROM run_cases FINAL WHERE run_id = {r:String} AND person_id != '' GROUP BY person_id""", {"r": run_id})} \
         if "run_cases" in _tables(d) else {}
-    accused = {r["person_id"]: r["correct"] for r in query_dicts(d, """
-        SELECT person_id, argMax(correct, at) AS correct FROM run_accusations GROUP BY person_id""")} \
-        if "run_accusations" in _tables(d) else {}
+    runs.ensure(d)
+    accused = {r["person_id"]: r["correct"] for r in query_dicts(d, f"""
+        SELECT person_id, argMax(correct, at) AS correct FROM run_accusations WHERE {runs.NOT_WITHDRAWN} GROUP BY person_id""")}
     for p in people:
         p["verdict"] = verdicts.get(p["person_id"], "")
         p["accused"] = accused.get(p["person_id"], None) if p["person_id"] in accused else None

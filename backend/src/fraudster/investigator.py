@@ -260,7 +260,8 @@ def _context(dataset: str, run_id: str) -> dict:
     history = [{"kind": s["kind"], "status": s["status"], "lead": s["payload"].get("lead_name") or s["payload"].get("lead_id"),
                 "entries": s["payload"].get("transaction_ids", []), "outcome": s["result"].get("summary", "")}
                for s in steps(dataset, run_id)][-20:]
-    accused = query_dicts(dataset, "SELECT name, correct FROM run_accusations WHERE run_id = {r:String}", {"r": run_id})
+    runs.ensure(dataset)
+    accused = query_dicts(dataset, f"SELECT name, correct FROM run_accusations WHERE run_id = {{r:String}} AND {runs.NOT_WITHDRAWN}", {"r": run_id})
     return {
         "budget": {"used": used, "limit": budget, "left": max(0, budget - used)},
         "leads": _leads(dataset),

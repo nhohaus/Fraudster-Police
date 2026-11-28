@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { get, post } from './api'
+import { post } from './api'
 import type { Gate } from './caseInsights'
 
 type Criterion = { met: boolean; evidence: string; document_ids: string[] }
@@ -15,38 +15,48 @@ export type Assessment = {
 export default function AccuseDialog({ a, runId, onClose, onSent, verdict = 'suggested', reason = '', gate }: {
   a: Assessment; runId: string; onClose: () => void; onSent: () => void; verdict?: string; reason?: string; gate?: Gate
 }) {
-  // Accusing against the gate (a "needs your judgement" case) caused wrong accusations: make it a deliberate act.
-  const override = verdict !== 'suggested' || (gate ? !gate.passed : false)
+  // Company records ("rec:<path>") are not documents the API accepts: name them in the reasoning instead.
+  const recs = (a.document_ids || []).filter(d => d.startsWith('rec:')).map(d => d.slice(4))
+  const [reasoning, setReasoning] = useState(() => {
+    const r = a.reasoning || ''
+    const missing = recs.filter(x => !r.includes(x))
+    return missing.length ? `${r.trimEnd()} Company records cited (records zip): ${missing.join(', ')}.` : r
+  })
+  const [txs, setTxs] = useState((a.transaction_ids || []).join('\n'))
+  const [docs, setDocs] = useState((a.document_ids || []).filter(d => !d.startsWith('rec:')).join('\n'))
+  const [checked, setChecked] = useState<string>('')
+  const [reviewed, setReviewed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<{ correct: boolean | null; name: string; recovered?: boolean } | null>(null)
+  const [err, setErr] = useState('')
   const [why, setWhy] = useState('')
-  const overrideOk = !override || why.trim().length >= 30
-  // Four eyes (Final): a second, named teammate signs off the draft before it can be sent.
+  // Four eyes (Final): a second, named teammate signs off this exact draft before it can be sent.
   type Signoff = { by: string; reason: string; at: string }
-  const [four, setFour] = useState<{ signoff: Signoff | null; required: boolean; freeze_at: string } | null>(null)
+  type Status = { signoff: Signoff | null; required: boolean; freeze_at: string; gate_ok: boolean; gate_why: string }
+  const [four, setFour] = useState<Status | null>(null)
   const [sentBy, setSentBy] = useState('')
   const [soName, setSoName] = useState('')
   const [soNote, setSoNote] = useState('')
-  useEffect(() => {
-    get<{ signoff: Signoff | null; required: boolean; freeze_at: string }>(`/api/runs/${runId}/signoff/${encodeURIComponent(a.responsible_person_id)}`)
-      .then(setFour).catch(() => setFour({ signoff: null, required: false, freeze_at: '' }))
-  }, [runId, a.responsible_person_id])
+  const draft = () => ({ person_id: a.responsible_person_id, transaction_ids: txs.split(/\s+/).filter(Boolean), document_ids: docs.split(/\s+/).filter(Boolean), reasoning })
+  useEffect(() => {  // the sign-off covers one exact draft: re-check whenever it changes
+    const t = setTimeout(() => post<Status>(`/api/runs/${runId}/signoff/status`, draft()).then(setFour)
+      .catch(() => setFour({ signoff: null, required: false, freeze_at: '', gate_ok: true, gate_why: '' })), 400)
+    return () => clearTimeout(t)
+  }, [runId, txs, docs, reasoning])  // draft() reads exactly these
+  // Accusing against the gate (a "needs your judgement" case) caused wrong accusations: make it a deliberate act.
+  // The server re-checks the gate at send time; the UI asks for the reason whenever either side says it fails.
+  const override = verdict !== 'suggested' || (gate ? !gate.passed : false) || (four ? !four.gate_ok : false)
+  const overrideOk = !override || why.trim().length >= 30
   const sameName = (x = '', y = '') => x.trim().toLowerCase() === y.trim().toLowerCase()
   const fourOk = !four?.required || (!!four.signoff && sentBy.trim().length >= 2 && !sameName(four.signoff.by, sentBy))
   async function signoff() {
     setErr('')
     try {
-      const so = await post<Signoff>(`/api/runs/${runId}/signoff`, { person_id: a.responsible_person_id, by: soName, note: soNote })
+      const so = await post<Signoff>(`/api/runs/${runId}/signoff`, { ...draft(), by: soName, note: soNote })
       setFour(f => f && { ...f, signoff: so })
     } catch (e) { setErr(String(e)) }
   }
-  const [reasoning, setReasoning] = useState(a.reasoning || '')
-  const [txs, setTxs] = useState((a.transaction_ids || []).join('\n'))
-  const [docs, setDocs] = useState((a.document_ids || []).join('\n'))
-  const [checked, setChecked] = useState<string>('')
-  const [reviewed, setReviewed] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState<{ correct: boolean | null; name: string } | null>(null)
-  const [err, setErr] = useState('')
-  const body = () => ({ person_id: a.responsible_person_id, transaction_ids: txs.split(/\s+/).filter(Boolean), document_ids: docs.split(/\s+/).filter(Boolean), reasoning, sent_by: sentBy })
+  const body = () => ({ ...draft(), sent_by: sentBy, override_reason: override ? why : '' })
 
   async function check() {
     setErr(''); setChecked('')
@@ -65,6 +75,7 @@ export default function AccuseDialog({ a, runId, onClose, onSent, verdict = 'sug
         <div className="drawer-body">
           {result ? (
             <div className={`notice ${result.correct ? 'ok' : ''}`}>
+              {result.recovered && <p style={{ margin: '0 0 6px' }}>The connection dropped while sending; the organisers’ list shows it arrived, so it is recorded once.</p>}
               {result.correct === null ? <>Sent. The Final gives no feedback until after the event.</> :
                 result.correct ? <><b>Correct.</b> {result.name} is responsible.</> : <><b>Wrong.</b> {result.name} is not responsible (counted as a wrong accusation).</>}
               <div style={{ marginTop: 8 }}><button className="btn" onClick={onSent}>Close</button></div>
@@ -74,7 +85,7 @@ export default function AccuseDialog({ a, runId, onClose, onSent, verdict = 'sug
               {override && (
                 <div className="notice danger">
                   <div>
-                    <b>This case did not pass the gate.</b> {reason && <>The investigation said: “{reason}”.</>}
+                    <b>This case did not pass the gate.</b> {(four?.gate_why || reason) && <>The investigation said: “{four?.gate_why || reason}”.</>}
                     {gate && <ul className="gate-fail">
                       <li className={gate.acted ? 'ok' : ''}>{gate.acted ? '✓' : '✕'} a document shows this person acted</li>
                       <li className={gate.money ? 'ok' : ''}>{gate.money ? '✓' : '✕'} a document ties the money to them</li>
@@ -84,7 +95,8 @@ export default function AccuseDialog({ a, runId, onClose, onSent, verdict = 'sug
                   </div>
                 </div>
               )}
-              {override && <label className="field">Why you are overriding the gate (required, at least 30 characters; stays with you, not sent)
+              {recs.length > 0 && <div className="notice"><b>Company records:</b>&nbsp;{recs.join(', ')} cannot be cited as documents, so they are named at the end of the reasoning instead (as the organisers’ API expects).</div>}
+              {override && <label className="field">Why you are overriding the gate (required, at least 30 characters; recorded in the register, not sent to the organisers)
                 <textarea rows={3} value={why} onChange={e => setWhy(e.target.value)} placeholder="e.g. the registry extract shows the account holder lives at the employee's address" /></label>}
               <div className="notice"><b>Read before sending.</b> Accusations go to the organisers. In the Final, a wrong one counts against us and stays until withdrawn.</div>
               <label className="field">Reasoning (what judges read, 50–4000 characters)<textarea rows={9} value={reasoning} onChange={e => setReasoning(e.target.value)} /></label>

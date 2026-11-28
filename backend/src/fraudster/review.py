@@ -7,6 +7,7 @@ withdrawal, which, like sending, needs an explicit confirmation and a reason fro
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -22,13 +23,12 @@ from . import accusations, runs
 from .company import ACTION_WORDS, links_for
 from .config import settings
 from .db import client, query_dicts
+from .download import ensure_records
 
 router = APIRouter(prefix="/api")
 
-DDL = """CREATE TABLE IF NOT EXISTS accusation_events (
-    key String, event LowCardinality(String), by String, reason String, at DateTime64(3)
-) ENGINE = MergeTree ORDER BY (key, at)"""
-# key: an accusation id (events 'sent', 'withdrawn') or '<run_id>:<person_id>' for a draft ('signoff').
+# accusation_events is created with the run tables (runs.DDL). key: an accusation id (events 'sent', 'signoff',
+# 'override', 'withdrawn') or '<run_id>:<person_id>:<content hash>' for a signed-off draft ('signoff').
 _ready: set[str] = set()
 
 
@@ -36,13 +36,13 @@ def _ds(dataset: str | None) -> str:
     d = dataset or settings().dataset
     if d not in ("practice", "final"):
         raise HTTPException(400, "dataset must be practice or final")
+    ensure_records(d)
     return d
 
 
 def ensure(dataset: str) -> None:
     if dataset not in _ready:
         runs.ensure(dataset)
-        client(dataset).command(DDL)
         _ready.add(dataset)
 
 
@@ -61,8 +61,42 @@ def events(dataset: str, keys: list[str]) -> dict[str, list[dict]]:
     return out
 
 
-def signoff_for(dataset: str, run_id: str, person_id: str) -> dict | None:
-    rows = events(dataset, [f"{run_id}:{person_id}"]).get(f"{run_id}:{person_id}", [])
+def case_state(dataset: str, run_id: str, person_id: str) -> dict | None:
+    """The latest case of this person in this run: verdict, trial conclusion and when it last changed."""
+    rows = query_dicts(dataset, """SELECT verdict, reason, assessment, toString(updated_at) AS version FROM run_cases FINAL
+                                   WHERE run_id = {r:String} AND person_id = {p:String} ORDER BY updated_at DESC LIMIT 1""",
+                       {"r": run_id, "p": person_id})
+    if not rows:
+        return None
+    t = (json.loads(rows[0]["assessment"] or "{}").get("trial") or {})
+    return {"verdict": rows[0]["verdict"], "reason": rows[0]["reason"], "trial": t.get("conclusion"), "trial_reason": t.get("reason", ""),
+            "version": rows[0]["version"]}
+
+
+def gate_check(dataset: str, run_id: str, person_id: str) -> tuple[bool, str]:
+    """Does the current case pass the gate? (verdict suggested, and the trial agrees when there is one)"""
+    c = case_state(dataset, run_id, person_id)
+    if not c:
+        return False, "there is no case for this person in this run"
+    if c["verdict"] != "suggested":
+        return False, f"the case is '{c['verdict']}': {c['reason']}"
+    if c["trial"] and c["trial"] != "suggested":
+        return False, f"the trial concluded '{c['trial']}': {c['trial_reason']}"
+    return True, ""
+
+
+def content_key(dataset: str, run_id: str, person_id: str, txs: list[str], docs: list[str], reasoning: str) -> str:
+    """A sign-off covers exactly this draft of this case: changing the entries, documents, reasoning or the case voids it."""
+    docs, reasoning = accusations.split_records(docs, reasoning)
+    c = case_state(dataset, run_id, person_id) or {}
+    raw = "|".join([",".join(sorted({t.strip() for t in txs if t.strip()})), ",".join(sorted({d.strip() for d in docs if d.strip()})),
+                    reasoning.strip(), c.get("version", ""), c.get("verdict", "")])
+    return f"{run_id}:{person_id}:{hashlib.sha256(raw.encode()).hexdigest()[:24]}"
+
+
+def signoff_for(dataset: str, run_id: str, person_id: str, txs: list[str], docs: list[str], reasoning: str) -> dict | None:
+    key = content_key(dataset, run_id, person_id, txs, docs, reasoning)
+    rows = events(dataset, [key]).get(key, [])
     return next((e for e in reversed(rows) if e["event"] == "signoff"), None)
 
 
@@ -229,24 +263,40 @@ def portfolio(run_id: str, dataset: str | None = None):
 
 # ---------------------------------------------------------------- four-eyes sign-off and withdrawal
 
-class SignoffBody(BaseModel):
+class DraftBody(BaseModel):
     person_id: str
+    transaction_ids: list[str] = Field(default_factory=list, max_length=100)
+    document_ids: list[str] = Field(default_factory=list, max_length=40)
+    reasoning: str = Field("", max_length=6000)
+
+
+class SignoffBody(DraftBody):
     by: str = Field(min_length=2, max_length=80)
     note: str = Field("", max_length=500)
 
 
 @router.post("/runs/{run_id}/signoff")
 def signoff(run_id: str, body: SignoffBody, dataset: str | None = None):
-    """A second teammate reviewed the drafted accusation of this person in this run and agrees it can be sent."""
+    """A second teammate reviewed this exact draft (entries, documents, reasoning) of the current case and agrees it can be sent."""
     d = _ds(dataset)
-    record(d, f"{run_id}:{body.person_id}", "signoff", body.by, body.note)
-    return signoff_for(d, run_id, body.person_id)
+    record(d, content_key(d, run_id, body.person_id, body.transaction_ids, body.document_ids, body.reasoning), "signoff", body.by, body.note)
+    return signoff_for(d, run_id, body.person_id, body.transaction_ids, body.document_ids, body.reasoning)
+
+
+@router.post("/runs/{run_id}/signoff/status")
+def signoff_status(run_id: str, body: DraftBody, dataset: str | None = None):
+    """Sign-off for this exact draft (none if the draft or the case changed since), whether it is required, and the gate."""
+    d = _ds(dataset)
+    ok, why = gate_check(d, run_id, body.person_id)
+    return {"signoff": signoff_for(d, run_id, body.person_id, body.transaction_ids, body.document_ids, body.reasoning),
+            "required": d == "final", "freeze_at": freeze_at(), "gate_ok": ok, "gate_why": why}
 
 
 @router.get("/runs/{run_id}/signoff/{person_id}")
 def get_signoff(run_id: str, person_id: str, dataset: str | None = None):
     d = _ds(dataset)
-    return {"signoff": signoff_for(d, run_id, person_id), "required": d == "final", "freeze_at": freeze_at()}
+    ok, why = gate_check(d, run_id, person_id)
+    return {"signoff": None, "required": d == "final", "freeze_at": freeze_at(), "gate_ok": ok, "gate_why": why}
 
 
 class WithdrawBody(BaseModel):

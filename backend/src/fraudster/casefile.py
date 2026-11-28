@@ -94,7 +94,8 @@ def case(dataset: str, run_id: str, case_id: str) -> dict:
         return {"met": bool(x.get("met")), "evidence": x.get("evidence", ""),
                 "documents": [documents.get(d, {"document_id": d, "filename": d}) for d in x.get("document_ids", [])]}
 
-    accused = query_dicts(dataset, """SELECT run_id, correct, at FROM run_accusations WHERE person_id = {p:String}
+    runs.ensure(dataset)
+    accused = query_dicts(dataset, f"""SELECT run_id, correct, at FROM run_accusations WHERE person_id = {{p:String}} AND {runs.NOT_WITHDRAWN}
                                       ORDER BY at DESC LIMIT 1""", {"p": c["person_id"]}) if c["person_id"] else []
     person = query_dicts(dataset, "SELECT name, title, department FROM people WHERE person_id = {p:String}",
                          {"p": c["person_id"]}) if c["person_id"] else []

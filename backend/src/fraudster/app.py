@@ -21,6 +21,7 @@ from .assist import router as assist_router
 from .company import router as company_router
 from .config import REPO_ROOT, settings
 from .db import query_dicts
+from .download import ensure_records
 from .leads import router as leads_router
 from .pbc_client import BudgetExceeded, PbcClient, valid_doc_id, valid_tx
 from .review import router as review_router
@@ -29,10 +30,9 @@ from .review import router as review_router
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # On Cloud Run the container starts empty: fetch the free records files the UI links to.
-    s = settings()
-    if not (s.data_dir / s.dataset / "records").exists():
-        from .download import download
-        download(s.dataset)
+    # Started in the background and never fatal (the Final's files may not be released yet); retried on first use.
+    from .download import ensure_records
+    ensure_records(settings().dataset)
     yield
 
 
@@ -107,6 +107,7 @@ def ds(dataset: str | None) -> str:
     d = dataset or settings().dataset
     if d not in ("practice", "final"):
         raise HTTPException(400, "dataset must be practice or final")
+    ensure_records(d)  # any dataset a request asks for gets its records (background, cheap when present)
     return d
 
 
@@ -182,6 +183,7 @@ def records(dataset: str | None = None):
 
 @app.get("/api/records/file/{path:path}")
 def record_file(path: str, dataset: str | None = None):
+    ensure_records(ds(dataset), wait=30)
     root = (settings().data_dir / ds(dataset) / "records").resolve()
     p = (root / path).resolve()
     if root not in p.parents or not p.is_file():

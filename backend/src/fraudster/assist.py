@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from . import accusations, autorun, casefile, evidence, hard_links, investigator, review
 from .config import settings
+from .download import ensure_records
 from .pbc_client import valid_tx
 
 router = APIRouter(prefix="/api")
@@ -14,6 +15,7 @@ def _ds(dataset: str | None) -> str:
     d = dataset or settings().dataset
     if d not in ("practice", "final"):
         raise HTTPException(400, "dataset must be practice or final")
+    ensure_records(d)
     return d
 
 
@@ -90,6 +92,7 @@ class AccuseBody(BaseModel):
     reasoning: str = Field(max_length=4000)
     confirm: bool = False  # a person must tick "I reviewed this" in the UI
     sent_by: str = Field("", max_length=80)  # who sends it (required in the Final, with a second person's sign-off)
+    override_reason: str = Field("", max_length=1000)  # required when the current case does not pass the gate
 
 
 @router.post("/runs/{run_id}/accuse/check")
@@ -105,20 +108,27 @@ def accuse(run_id: str, body: AccuseBody, dataset: str | None = None):
     if not body.confirm:
         raise HTTPException(400, "a person must confirm before an accusation is sent")
     d = _ds(dataset)
-    if d == "final":  # four eyes: a named second teammate must have signed off this draft
+    # The gate, re-checked on the server: the case must be 'suggested' (and the trial agree) unless a person overrides it.
+    gate_ok, gate_why = review.gate_check(d, run_id, body.person_id)
+    if not gate_ok and len(body.override_reason.strip()) < 30:
+        raise HTTPException(400, f"this case does not pass the gate ({gate_why}); an override reason of at least 30 characters is required")
+    so = review.signoff_for(d, run_id, body.person_id, body.transaction_ids, body.document_ids, body.reasoning)
+    if d == "final":  # four eyes: a named second teammate signed off this exact draft of the current case
         if len(body.sent_by.strip()) < 2:
             raise HTTPException(400, "say who is sending the accusation")
-        so = review.signoff_for(d, run_id, body.person_id)
         if not so or so["by"].strip().lower() == body.sent_by.strip().lower():
-            raise HTTPException(400, "a second teammate must sign off this accusation before it is sent")
+            raise HTTPException(400, "a second teammate must sign off this exact draft before it is sent "
+                                     "(a sign-off no longer counts once the entries, documents, reasoning or the case change)")
     try:
         out = accusations.send(d, run_id, body.person_id, body.transaction_ids, body.document_ids, body.reasoning)
     except accusations.AccusationError as e:
         raise HTTPException(422, str(e)) from e
     if out.get("accusation_id"):
         review.record(d, out["accusation_id"], "sent", body.sent_by or "unknown")
-        if so := review.signoff_for(d, run_id, body.person_id):
+        if so:
             review.record(d, out["accusation_id"], "signoff", so["by"], so["reason"])
+        if not gate_ok:
+            review.record(d, out["accusation_id"], "override", body.sent_by or "unknown", f"{body.override_reason.strip()} [gate: {gate_why}]")
     return out
 
 
