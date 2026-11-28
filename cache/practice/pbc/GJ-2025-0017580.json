@@ -1,0 +1,164 @@
+{
+ "transaction_id": "GJ-2025-0017580",
+ "status": "ready",
+ "documents": [
+  {
+   "bytes": null,
+   "content_type": "text/csv",
+   "document_id": "doc-9e14c5f2b4cff196d1eb",
+   "download_path": "/api/practice/documents/doc-9e14c5f2b4cff196d1eb",
+   "filename": "journal_voucher-17580.csv",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-73266494cec54102c150",
+   "download_path": "/api/practice/documents/doc-73266494cec54102c150",
+   "filename": "wire_instruction-17580.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-ea192062776a1b8b6b6f",
+   "download_path": "/api/practice/documents/doc-ea192062776a1b8b6b6f",
+   "filename": "capital_event-CE-2025-01.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "application/pdf",
+   "document_id": "doc-4e18e1cb401ea76a8fdd",
+   "download_path": "/api/practice/documents/doc-4e18e1cb401ea76a8fdd",
+   "filename": "board_resolution-BR-2025-02.pdf",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-f99d1c94fa29c299bd82",
+   "download_path": "/api/practice/documents/doc-f99d1c94fa29c299bd82",
+   "filename": "payee_setup-ACCT-918240751217.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/csv",
+   "document_id": "doc-aa22746ac3b54d5f067d",
+   "download_path": "/api/practice/documents/doc-aa22746ac3b54d5f067d",
+   "filename": "bank_statement-2025-01-01..2026-01-31_entry_17580.csv",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-306154a918db63089b7f",
+   "download_path": "/api/practice/documents/doc-306154a918db63089b7f",
+   "filename": "entry_correspondence-17580.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/csv",
+   "document_id": "doc-47f4e2b11431c8835353",
+   "download_path": "/api/practice/documents/doc-47f4e2b11431c8835353",
+   "filename": "entry_change_history-17580.csv",
+   "sha256": null
+  }
+ ],
+ "unavailable": [],
+ "raw": {
+  "dataset": "practice",
+  "dataset_version": "world-186ed3502dd6",
+  "documents": [
+   {
+    "bytes": null,
+    "content_type": "text/csv",
+    "document_id": "doc-9e14c5f2b4cff196d1eb",
+    "download_path": "/api/practice/documents/doc-9e14c5f2b4cff196d1eb",
+    "filename": "journal_voucher-17580.csv",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-73266494cec54102c150",
+    "download_path": "/api/practice/documents/doc-73266494cec54102c150",
+    "filename": "wire_instruction-17580.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-ea192062776a1b8b6b6f",
+    "download_path": "/api/practice/documents/doc-ea192062776a1b8b6b6f",
+    "filename": "capital_event-CE-2025-01.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "application/pdf",
+    "document_id": "doc-4e18e1cb401ea76a8fdd",
+    "download_path": "/api/practice/documents/doc-4e18e1cb401ea76a8fdd",
+    "filename": "board_resolution-BR-2025-02.pdf",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-f99d1c94fa29c299bd82",
+    "download_path": "/api/practice/documents/doc-f99d1c94fa29c299bd82",
+    "filename": "payee_setup-ACCT-918240751217.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/csv",
+    "document_id": "doc-aa22746ac3b54d5f067d",
+    "download_path": "/api/practice/documents/doc-aa22746ac3b54d5f067d",
+    "filename": "bank_statement-2025-01-01..2026-01-31_entry_17580.csv",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-306154a918db63089b7f",
+    "download_path": "/api/practice/documents/doc-306154a918db63089b7f",
+    "filename": "entry_correspondence-17580.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/csv",
+    "document_id": "doc-47f4e2b11431c8835353",
+    "download_path": "/api/practice/documents/doc-47f4e2b11431c8835353",
+    "filename": "entry_change_history-17580.csv",
+    "sha256": null
+   }
+  ],
+  "metered": {
+   "question_documents": 0,
+   "transaction_units": 1
+  },
+  "request_id": "6382ed9a-dfb8-496a-b402-0c1aba6e058c",
+  "resolved_scope": {
+   "sources": [],
+   "transaction_ids": [
+    "GJ-2025-0017580"
+   ]
+  },
+  "status": "ready",
+  "unavailable": [],
+  "usage": {
+   "bytes_downloaded": 41014402,
+   "metered_units": 441,
+   "question_documents": 0,
+   "requests": 437,
+   "source_requests": 0,
+   "transaction_units": 441,
+   "unique_transaction_ids": 416
+  }
+ },
+ "fetched_at": 1795905943.7114758
+}

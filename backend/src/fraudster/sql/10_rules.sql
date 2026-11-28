@@ -100,6 +100,22 @@ WHERE w.source = 'General' AND w.payee_raw != ''
   AND w.payee_raw NOT IN (SELECT name FROM suppliers)
   AND w.payee_raw NOT IN ('State Department', 'Federal Tax Deposit Service', 'County Treasurer');
 
+-- R07c the same unlisted payee wired by journal again and again (a "retainer" or "instalment" with no supplier
+-- record, contract or invoice behind it): one-off wires are usually fees, a recurring stream to a payee nobody
+-- onboarded is where a fictitious payee hides. Wires the rent schedule documents are excluded.
+INSERT INTO signals_rules
+WITH w AS (
+    SELECT entry_number, payee_raw, amount, count() OVER (PARTITION BY payee_raw) AS n,
+           sum(amount) OVER (PARTITION BY payee_raw) AS total
+    FROM wire_payments
+    WHERE source = 'General' AND payee_raw != ''
+      AND payee_raw NOT IN (SELECT name FROM suppliers)
+      AND payee_raw NOT IN ('State Department', 'Federal Tax Deposit Service', 'County Treasurer')
+      AND entry_number NOT IN (SELECT `Journal entry` FROM rec_rent_schedule))
+SELECT entry_number, 'R07c', payee_raw, '',
+       concat(toString(n), ' journal wires to unlisted payee ', payee_raw, ', ', toString(round(total, 2)), ' in total')
+FROM w WHERE n >= 3;
+
 -- R07b wire paid to a person on the staff directory (not payroll).
 INSERT INTO signals_rules
 SELECT w.entry_number, 'R07b', w.payee_raw, p.person_id, concat('wire to employee ', p.name, ' (', p.title, '): ', w.memo)

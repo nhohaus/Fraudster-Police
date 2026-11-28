@@ -104,3 +104,54 @@ def test_person_who_keyed_the_entry_counts_as_acting():
     a = _lead("Cla", "p-7", 0.95)["assessment"]
     a["entry_actors"] = ["p-7"]
     assert autorun._verdict(a)[0] == "suggested"
+
+
+# ---------- planning ----------
+def _h(kind, lid, entries, branch, score=10.0):
+    return {"lead_type": kind, "lead_id": lid, "lead_name": lid, "score": score, "branches": [branch], "entries": entries}
+
+
+def test_plan_covers_every_branch_before_going_deep():
+    billing = [_h("counterparty", f"S{i}", [f"B-{i}"], "Billing", 50 - i) for i in range(10)]
+    stock = [_h("pattern", "R16", ["I-1", "I-2"], "Asset misappropriation", 15)]
+    scored = [_h("person", f"p-{i}", [f"P-{i}"], "Score", 100 - i) for i in range(10)]
+    plan = autorun.plan_leads([scored, billing, stock], 6, set(), set(), set(), head=2)
+    assert [lead["lead_id"] for lead in plan] == ["p-0", "S0", "R16", "p-1", "S1", "p-2"]
+
+
+def test_plan_merges_one_target_across_branches_and_tests_the_other_scheme_second():
+    expense = [_h("person", "p-1", ["E-1", "E-2"], "Expense reimbursement")]
+    corruption = [_h("person", "p-1", ["C-1"], "Corruption")]
+    plan = autorun.plan_leads([[], expense, corruption], 10, set(), set(), set())
+    assert len(plan) == 1
+    assert plan[0]["entries"] == ["E-1", "C-1", "E-2"]
+    assert plan[0]["branches"] == ["Expense reimbursement", "Corruption"]
+
+
+def test_plan_never_starts_two_leads_with_the_same_entry():
+    a = [_h("person", "p-1", ["X", "Y"], "Payroll")]
+    b = [_h("counterparty", "Acme", ["X", "Z"], "Billing")]
+    plan = autorun.plan_leads([[], a, b], 10, set(), set(), set())
+    assert [lead["entries"][0] for lead in plan] == ["X", "Z"]
+
+
+def test_plan_new_only_skips_accused_and_examined_entries_and_puts_examined_targets_last():
+    scored = [_h("person", "p-accused", ["A-1"], "Score", 99), _h("person", "p-old", ["O-1", "O-2"], "Score", 90),
+              _h("counterparty", "Done", ["D-1"], "Score", 80), _h("counterparty", "New", ["N-1"], "Score", 10)]
+    plan = autorun.plan_leads([scored], 10, skip_people={"p-accused"},
+                              skip_leads={("person", "p-old"), ("counterparty", "Done")}, skip_entries={"O-1", "D-1"})
+    # Accused: gone. "Done": examined and nothing new to test: gone. "p-old": examined with O-1, comes back last
+    # with the entry nobody tested yet.
+    assert [(lead["lead_id"], lead["entries"]) for lead in plan] == [("New", ["N-1"]), ("p-old", ["O-2"])]
+
+
+def test_plan_respects_max_leads():
+    scored = [_h("person", f"p-{i}", [f"P-{i}"], "Score") for i in range(5)]
+    assert len(autorun.plan_leads([scored], 3, set(), set(), set())) == 3
+
+
+def test_plan_document_actor_reuses_held_entries_and_stays_in_first_tier():
+    actor = {**_h("person", "p-9", ["H-1", "H-2"], "Document actor", 20), "reuse_held": True}
+    fresh = [_h("counterparty", "New", ["N-1"], "Billing")]
+    plan = autorun.plan_leads([[], [actor], fresh], 10, set(), skip_leads={("person", "p-9")}, skip_entries={"H-1"})
+    assert [(lead["lead_id"], lead["entries"]) for lead in plan] == [("p-9", ["H-1", "H-2"]), ("New", ["N-1"])]

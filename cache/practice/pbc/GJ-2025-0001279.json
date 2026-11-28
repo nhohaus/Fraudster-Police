@@ -1,0 +1,180 @@
+{
+ "transaction_id": "GJ-2025-0001279",
+ "status": "ready",
+ "documents": [
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-68ff3b7d46bd55caf428",
+   "download_path": "/api/practice/documents/doc-68ff3b7d46bd55caf428",
+   "filename": "claim_form-1279.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-58bde55a5711f757494f",
+   "download_path": "/api/practice/documents/doc-58bde55a5711f757494f",
+   "filename": "expense_receipt-1279.2.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-b6441e5906fc7b6ac445",
+   "download_path": "/api/practice/documents/doc-b6441e5906fc7b6ac445",
+   "filename": "payee_setup-ACCT-444550069290.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-f071cd7bab14f54cbd27",
+   "download_path": "/api/practice/documents/doc-f071cd7bab14f54cbd27",
+   "filename": "account_holder-ACCT-444550069290.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-2fd75fadb074b09c2844",
+   "download_path": "/api/practice/documents/doc-2fd75fadb074b09c2844",
+   "filename": "personnel_file-p-00257.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/csv",
+   "document_id": "doc-60f78d63c805ebe02285",
+   "download_path": "/api/practice/documents/doc-60f78d63c805ebe02285",
+   "filename": "expense_claims_list-p-00257.csv",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/csv",
+   "document_id": "doc-6ffa1f7ae6b4397ab465",
+   "download_path": "/api/practice/documents/doc-6ffa1f7ae6b4397ab465",
+   "filename": "bank_statement-2025-01-01..2026-01-31_entry_1279.csv",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-df954a4673d9aebd746f",
+   "download_path": "/api/practice/documents/doc-df954a4673d9aebd746f",
+   "filename": "entry_correspondence-1279.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/csv",
+   "document_id": "doc-465e986fe56bb6810909",
+   "download_path": "/api/practice/documents/doc-465e986fe56bb6810909",
+   "filename": "entry_change_history-1279.csv",
+   "sha256": null
+  }
+ ],
+ "unavailable": [],
+ "raw": {
+  "dataset": "practice",
+  "dataset_version": "world-186ed3502dd6",
+  "documents": [
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-68ff3b7d46bd55caf428",
+    "download_path": "/api/practice/documents/doc-68ff3b7d46bd55caf428",
+    "filename": "claim_form-1279.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-58bde55a5711f757494f",
+    "download_path": "/api/practice/documents/doc-58bde55a5711f757494f",
+    "filename": "expense_receipt-1279.2.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-b6441e5906fc7b6ac445",
+    "download_path": "/api/practice/documents/doc-b6441e5906fc7b6ac445",
+    "filename": "payee_setup-ACCT-444550069290.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-f071cd7bab14f54cbd27",
+    "download_path": "/api/practice/documents/doc-f071cd7bab14f54cbd27",
+    "filename": "account_holder-ACCT-444550069290.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-2fd75fadb074b09c2844",
+    "download_path": "/api/practice/documents/doc-2fd75fadb074b09c2844",
+    "filename": "personnel_file-p-00257.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/csv",
+    "document_id": "doc-60f78d63c805ebe02285",
+    "download_path": "/api/practice/documents/doc-60f78d63c805ebe02285",
+    "filename": "expense_claims_list-p-00257.csv",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/csv",
+    "document_id": "doc-6ffa1f7ae6b4397ab465",
+    "download_path": "/api/practice/documents/doc-6ffa1f7ae6b4397ab465",
+    "filename": "bank_statement-2025-01-01..2026-01-31_entry_1279.csv",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-df954a4673d9aebd746f",
+    "download_path": "/api/practice/documents/doc-df954a4673d9aebd746f",
+    "filename": "entry_correspondence-1279.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/csv",
+    "document_id": "doc-465e986fe56bb6810909",
+    "download_path": "/api/practice/documents/doc-465e986fe56bb6810909",
+    "filename": "entry_change_history-1279.csv",
+    "sha256": null
+   }
+  ],
+  "metered": {
+   "question_documents": 0,
+   "transaction_units": 1
+  },
+  "request_id": "7164d3ba-61bb-4bf9-86bb-79824980c382",
+  "resolved_scope": {
+   "sources": [],
+   "transaction_ids": [
+    "GJ-2025-0001279"
+   ]
+  },
+  "status": "ready",
+  "unavailable": [],
+  "usage": {
+   "bytes_downloaded": 21165003,
+   "metered_units": 295,
+   "question_documents": 0,
+   "requests": 291,
+   "source_requests": 0,
+   "transaction_units": 295,
+   "unique_transaction_ids": 272
+  }
+ },
+ "fetched_at": 1795890053.4496589
+}
