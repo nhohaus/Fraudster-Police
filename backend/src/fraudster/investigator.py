@@ -281,8 +281,16 @@ def propose(dataset: str, run_id: str) -> dict:
 def _lead_entries(dataset: str, lead_type: str, lead_id: str) -> set[str]:
     if lead_type == "person":
         rows = query_dicts(dataset, "SELECT DISTINCT entry_number FROM person_signals WHERE person_id = {i:String}", {"i": lead_id})
-    else:
-        rows = query_dicts(dataset, "SELECT DISTINCT entry_number FROM signals_scored WHERE cp = {i:String}", {"i": lead_id})
+        # entries whose documents show this person acting (document-actor leads, see autorun._document_actors)
+        hard_links.ensure(dataset)
+        rows += query_dicts(dataset, """SELECT DISTINCT transaction_id AS entry_number FROM hard_links
+                                        WHERE extract(person_hint, 'p-[0-9]+') = {i:String}""", {"i": lead_id})
+    elif lead_type == "pattern":  # a rule with no person or counterparty named, e.g. stock write-offs (R16)
+        rows = query_dicts(dataset, "SELECT DISTINCT entry_number FROM signals_scored WHERE rule = {i:String}", {"i": lead_id})
+    else:  # flagged entries of the counterparty, plus its other entries (a price-drift lead requests an unflagged invoice)
+        rows = query_dicts(dataset, """SELECT entry_number FROM signals_scored WHERE cp = {i:String}
+                                       UNION ALL SELECT entry_number FROM entry_counterparty WHERE counterparty = {i:String}""",
+                           {"i": lead_id})
     return {r["entry_number"] for r in rows if r["entry_number"]}
 
 

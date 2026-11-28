@@ -36,6 +36,8 @@ def _headline(dataset: str, run_id: str, case_id: str, a: dict) -> str:
 def _why_flagged(dataset: str, lead_type: str, lead_id: str) -> list[dict]:
     if lead_type == "person":
         src = "SELECT rule, entry_number FROM person_signals WHERE person_id = {i:String}"
+    elif lead_type == "pattern":  # rule-level hypothesis (e.g. stock write-offs): the rule itself
+        src = "SELECT rule, entry_number FROM signals_scored WHERE rule = {i:String}"
     else:
         src = "SELECT rule, entry_number FROM signals_scored WHERE cp = {i:String}"
     return query_dicts(dataset, f"""
