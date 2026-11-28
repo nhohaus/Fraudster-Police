@@ -123,12 +123,13 @@ export function moneyFlow(c: CaseLike): Flow[] {
 }
 
 // ---------- who did what ----------
-export type Role = 'acted' | 'approved' | 'received' | 'processed' | 'outside' | 'bystander'
+export type Role = 'acted' | 'approved' | 'received' | 'processed' | 'named' | 'outside' | 'bystander'
 export const roleInfo: Record<Role, { label: string; hint: string }> = {
   acted: { label: 'Acted', hint: 'did something deliberate the scheme needed' },
   received: { label: 'Received the money', hint: 'holds the account the money went to' },
   approved: { label: 'Approved', hint: 'signed off on the entry' },
   processed: { label: 'Only processed it', hint: 'keyed, paid or logged it as routine' },
+  named: { label: 'Named, did not act', hint: 'the ledger names them, but the change history shows someone else set it under their id' },
   outside: { label: 'Outside party', hint: 'owns or runs the supplier on paper' },
   bystander: { label: 'Mentioned', hint: 'appears in the paperwork only' },
 }
@@ -137,12 +138,12 @@ export type PersonRole = { name: string; person_id: string; role: Role; suspect:
 export function roles(c: CaseLike): PersonRole[] {
   const steps = caseSteps(c)
   const flows = moneyFlow(c)
-  const by: Record<string, PersonRole & { knowing: boolean; approver: boolean; preparer: boolean }> = {}
+  const by: Record<string, PersonRole & { knowing: boolean; approver: boolean; preparer: boolean; namedOnly: boolean }> = {}
   const get = (name: string, pid = '') => {
     const key = (pid || stripId(name)).toLowerCase()
     const hit = Object.values(by).find(p => (pid && p.person_id === pid) || sameName(p.name, name))
     if (hit) { if (pid && !hit.person_id) hit.person_id = pid; return hit }
-    return by[key] = { name: stripId(name), person_id: pid, role: 'bystander', suspect: false, what: [], cleared: '', entries: [], knowing: false, approver: false, preparer: false }
+    return by[key] = { name: stripId(name), person_id: pid, role: 'bystander', suspect: false, what: [], cleared: '', entries: [], knowing: false, approver: false, preparer: false, namedOnly: false }
   }
   for (const s of steps) {
     for (const p of s.people ?? []) {
@@ -151,7 +152,9 @@ export function roles(c: CaseLike): PersonRole[] {
       r.knowing ||= p.knowing_involvement
       if (!r.entries.includes(s.transaction_id)) r.entries.push(s.transaction_id)
     }
-    if (s.ledger?.approver) get(s.ledger.approver).approver = true
+    const setByOther = approvalSetByOther(s)
+    if (s.ledger?.approver) { const r = get(s.ledger.approver); if (setByOther) r.namedOnly = true; else r.approver = true }
+    if (setByOther) get(setByOther).knowing = true
     if (s.ledger?.preparer) get(s.ledger.preparer).preparer = true
   }
   const suspect = c.person.name ? get(c.person.name, c.person.person_id) : null
@@ -161,6 +164,7 @@ export function roles(c: CaseLike): PersonRole[] {
     const t = r.what.join(' ')
     if (holders.has(r.name.toLowerCase()) || (!r.suspect && /account holder|holds .*account|owner of (the )?bank account|into which|received the payment/i.test(t))) r.role = 'received'
     else if (r.suspect ? c.checks.knowledge.met : r.knowing) r.role = 'acted'
+    else if (r.namedOnly && !r.approver) r.role = 'named'
     else if (r.approver || /\bapprov/i.test(t)) r.role = 'approved'
     else if (r.preparer || /prepar|keyed|process|logged|onboard|accepted the (physical )?deliver|voucher|paid|entered/i.test(t)) r.role = 'processed'
     else if (!r.person_id && /shareholder|director|owner|manager|member of/i.test(t)) r.role = 'outside'
@@ -169,8 +173,8 @@ export function roles(c: CaseLike): PersonRole[] {
   for (const b of c.bystanders) if (!Object.values(by).some(r => sameName(r.name, b.name))) {
     const r = get(b.name); r.cleared = b.why_not
   }
-  const order: Role[] = ['acted', 'received', 'approved', 'processed', 'outside', 'bystander']
-  return Object.values(by).map(({ knowing: _k, approver: _a, preparer: _p, ...r }) => r)
+  const order: Role[] = ['acted', 'received', 'approved', 'processed', 'named', 'outside', 'bystander']
+  return Object.values(by).map(({ knowing: _k, approver: _a, preparer: _p, namedOnly: _n, ...r }) => r)
     .sort((a, b) => Number(b.suspect) - Number(a.suspect) || order.indexOf(a.role) - order.indexOf(b.role))
 }
 
@@ -203,8 +207,10 @@ export function nextStep(reason = '', assessment: Record<string, unknown> = {}, 
 }
 
 // ---------- for and against (adversarial trial) ----------
-export type TrialPoint = { point: string; documents: string[]; ruledOut?: boolean; ruledOutBy: string[]; answer?: string }
-export type Trial = { pro: TrialPoint[]; contra: TrialPoint[]; conclusion: string; ruling?: string; settle?: { entry?: string; what: string } }
+export type TrialPoint = { point: string; documents: string[]; ruledOut?: boolean; ruledOutBy: string[]; answer?: string
+  kind?: string; plausibility?: string; wouldRuleOut?: string }
+export type Trial = { pro: TrialPoint[]; contra: TrialPoint[]; conclusion: string; ruling?: string; rounds?: number
+  settle?: { entry?: string; what: string; requested?: boolean } }
 
 const str = (...v: unknown[]) => (v.find(x => typeof x === 'string' && x.trim()) as string | undefined) ?? ''
 const ids = (...v: unknown[]): string[] => {
@@ -218,8 +224,13 @@ function point(x: unknown): TrialPoint | null {
   const text = str(o.point, o.claim, o.argument, o.text, o.statement, o.explanation, o.innocent_explanation)
   if (!text) return null
   const ruled = o.ruled_out ?? o.refuted ?? o.excluded ?? o.dismissed ?? (o.status === 'ruled_out' ? true : o.status === 'open' ? false : undefined)
-  return { point: text, documents: ids(o.document_ids, o.documents, o.evidence), ruledOut: typeof ruled === 'boolean' ? ruled : undefined,
-    ruledOutBy: ids(o.ruled_out_by, o.refuted_by, o.rebuttal_document_ids, o.counter_document_ids), answer: str(o.rebuttal, o.why, o.answer, o.ruled_out_because, o.reply) }
+  const docs = ids(o.document_ids, o.documents, o.evidence)
+  // A defense point's document_ids are the documents that contradict it (empty when it survives).
+  const isDefense = 'explanation' in o || 'would_rule_out' in o
+  const by = ids(o.ruled_out_by, o.refuted_by, o.rebuttal_document_ids, o.counter_document_ids)
+  return { point: text, documents: isDefense ? [] : docs, ruledOut: typeof ruled === 'boolean' ? ruled : undefined,
+    ruledOutBy: by.length ? by : isDefense ? docs : [], answer: str(o.ruling, o.rebuttal, o.why, o.answer, o.ruled_out_because, o.reply),
+    kind: str(o.kind) || undefined, plausibility: str(o.plausibility) || undefined, wouldRuleOut: str(o.would_rule_out) || undefined }
 }
 /** Accepts the trial in a few plausible shapes; returns null when absent so nothing renders. */
 export function normalizeTrial(raw: unknown): Trial | null {
@@ -230,30 +241,55 @@ export function normalizeTrial(raw: unknown): Trial | null {
   const pro = list(t.pro, t.for, t.prosecution, side(t.prosecution, 'points'))
   const contra = list(t.contra, t.against, t.defense, t.defence, side(t.defense, 'points'), side(t.defence, 'points'))
   const j = (t.judge && typeof t.judge === 'object' ? t.judge : t) as Record<string, unknown>
-  const settleRaw = j.settle ?? j.what_would_settle ?? j.settling ?? t.what_would_settle
+  const settleRaw = j.settle ?? j.what_would_settle ?? j.settling ?? t.settling_entry ?? t.what_would_settle
   const so = settleRaw && typeof settleRaw === 'object' ? settleRaw as Record<string, unknown> : {}
-  const settleWhat = typeof settleRaw === 'string' ? settleRaw : str(so.what, so.text, so.reason, so.request)
-  const settleEntry = str(so.entry, so.transaction_id, so.entry_number, j.settling_entry, t.settling_entry)
-  const conclusion = str(typeof t.judge === 'string' ? t.judge : '', j.conclusion, j.summary, j.reasoning, j.ruling_text)
+  const settleWhat = typeof settleRaw === 'string' && !/^GJ-/.test(settleRaw) ? settleRaw : str(so.why, so.what, so.text, so.reason, so.request)
+  const settleEntry = str(so.entry, so.transaction_id, so.entry_number, typeof settleRaw === 'string' && /^GJ-/.test(settleRaw) ? settleRaw : '')
+  // B's shape: conclusion = 'suggested' | 'review', reason = the sentence.
+  const verdictWord = (v: unknown) => typeof v === 'string' && /^(suggested|review|accuse|dismiss(ed)?)$/i.test(v)
+  const conclusion = str(t.reason, typeof t.judge === 'string' ? t.judge : '', verdictWord(j.conclusion) ? '' : j.conclusion, j.summary, j.reasoning, j.ruling_text)
+  const ruling = str(verdictWord(t.conclusion) ? t.conclusion : '', j.ruling, j.verdict, j.decision)
+  // Innocent explanations nobody contradicted, listed apart by the judge: make sure they show as still open.
+  if (Array.isArray(t.surviving)) for (const s of t.surviving.map(point)) if (s && !contra.some(c => c.point === s.point)) contra.push({ ...s, ruledOut: false })
   if (!pro.length && !contra.length && !conclusion) return null
-  return { pro, contra, conclusion, ruling: str(j.ruling, j.verdict, j.decision),
-    settle: settleWhat || settleEntry ? { entry: settleEntry || undefined, what: settleWhat } : undefined }
+  return { pro, contra, conclusion, ruling, rounds: typeof t.rounds === 'number' ? t.rounds : undefined,
+    settle: settleWhat || settleEntry ? { entry: settleEntry || undefined, what: settleWhat, requested: typeof so.requested === 'boolean' ? so.requested : undefined } : undefined }
 }
 
 /** A sample trial for building the UI before the real one exists (open a case with ?mocktrial in the URL). */
 export function mockTrial(c: CaseLike): unknown {
   const d = (k: Check) => k.documents.map(x => x.document_id)
-  return {
+  const review = c.verdict !== 'suggested'
+  return {  // the shape session B returns (casefile `trial`)
+    conclusion: review ? 'review' : 'suggested',
+    reason: review ? 'Sample (mocked): the account holder may be a genuine contractor; no document says who holds it.' : 'Sample (mocked): every innocent explanation is contradicted by a document.',
+    surviving: review ? [{ kind: 'mis_sent_payment', explanation: 'The account holder may be a genuine contractor of the supplier.' }] : [],
+    settling_entry: review ? { transaction_id: c.trail[0]?.transaction_id, why: 'Its bank statement would show who holds the receiving account.', requested: false } : null,
     prosecution: [
       { point: c.checks.knowledge.evidence || 'They changed the payee bank details themselves.', document_ids: d(c.checks.knowledge).slice(0, 2) },
       { point: c.checks.money_link.evidence || 'The money landed in an account tied to them.', document_ids: d(c.checks.money_link).slice(0, 2) },
     ],
     defense: [
-      { point: 'The supplier itself asked for the new bank details; the employee only passed the change on.', ruled_out: true,
-        ruled_out_by: d(c.checks.concealment).slice(0, 1), rebuttal: 'The change history shows the employee entered it, with no request on file from the supplier.' },
-      { point: 'The account holder may be a genuine contractor of the supplier.', ruled_out: false, document_ids: [] },
+      { kind: 'someone_else_acted', explanation: 'The supplier itself asked for the new bank details; the employee only passed the change on.', plausibility: 'medium',
+        would_rule_out: 'vendor change history', ruled_out: true, ruling: 'The change history shows the employee entered it, with no request on file from the supplier.', document_ids: d(c.checks.concealment).slice(0, 1) },
+      { kind: 'mis_sent_payment', explanation: 'The account holder may be a genuine contractor of the supplier.', plausibility: 'low', would_rule_out: 'bank statement of the receiving account',
+        ruled_out: !review, ruling: review ? 'No document says who holds the account.' : 'The registry shows the holder is the employee’s household.', document_ids: review ? [] : d(c.checks.money_link).slice(0, 1) },
     ],
-    judge: { ruling: c.verdict === 'suggested' ? 'accuse' : 'review', conclusion: 'Sample conclusion (mocked): the act is proven by the change history; who holds the account is the open question.',
-      settle: c.verdict === 'review' ? { entry: c.trail[0]?.transaction_id, what: 'Request the bank statement of the receiving account to see who holds it.' } : undefined },
+    rounds: 1, seconds: 0, model: 'mock', at: new Date().toISOString(),
   }
+}
+
+// ---------- gate (replaces the LLM confidence, which does not tell right from wrong) ----------
+export type Gate = { acted: boolean; money: boolean; refuted?: number; tested?: number; passed: boolean }
+export function gate(a: { knowledge?: { met?: boolean }; benefit?: { met?: boolean }; money_link_from_document?: string; trial?: unknown } | undefined, verdict: string): Gate {
+  const t = normalizeTrial(a?.trial)
+  const acted = !!a?.knowledge?.met, money = !!a?.benefit?.met || !!a?.money_link_from_document
+  const tested = t?.contra.length, refuted = t?.contra.filter(p => p.ruledOut).length
+  return { acted, money, tested, refuted, passed: verdict === 'suggested' && acted && money && (tested == null || refuted === tested) }
+}
+
+/** Who really set the approval when the change history shows it was entered under another person's id. */
+export function approvalSetByOther(s: Step): string {
+  const l = s.hard_links.find(x => x.link_type === 'APPROVAL_SET_BY_OTHER')
+  return l ? stripId(l.person_hint) : ''
 }

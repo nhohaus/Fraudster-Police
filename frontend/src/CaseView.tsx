@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import AccuseDialog, { type Assessment } from './AccuseDialog'
 import { get } from './api'
 import EntryDrawer from './EntryPanel'
 import { money, sourceLabel } from './format'
-import { type Check, type Doc, type Step, docIndex, moneyFlow, mockTrial, nextStep, normalizeTrial, roles, story, strength } from './caseInsights'
-import { DocChips, ForAndAgainst, NextCheck, Roles, StoryAndMoney, StrengthBar, kindIcon, pretty } from './CaseSections'
+import { type Check, type Doc, type Step, approvalSetByOther, docIndex, gate, moneyFlow, mockTrial, nextStep, normalizeTrial, roles, story, strength } from './caseInsights'
+import { Claim, ForAndAgainst, GatePills, NextCheck, Roles, StoryAndMoney, StrengthBar, kindIcon, pretty } from './CaseSections'
+import CasePeople from './CasePeople'
 
 export type CaseFile = {
   case_id: string; verdict: 'suggested' | 'review' | 'dismissed'; reason: string; confidence: number
@@ -29,12 +30,14 @@ const linkLabel: Record<string, string> = {
   HOLDER_AT_STAFF_ADDRESS: 'the account is at a staff address', OWNER_IS_STAFF: 'a staff member owns the company',
   OWNER_IS_HOUSEHOLD: 'their household owns the company', CLAIM_EXCEEDS_RECEIPT: 'claimed more than the receipt',
   SUPPLIER_ONBOARDED_BY: 'brought in the supplier', REQUESTED_AND_ACCEPTED: 'requested and accepted the goods themselves',
-  LEAVER_REACTIVATED_BY: 'reactivated a leaver',
+  LEAVER_REACTIVATED_BY: 'reactivated a leaver', APPROVAL_SET_BY_OTHER: 'set the approval under someone else’s id',
+  ACCOUNT_KEYED_BY: 'keyed the payee bank account', CONTROL_OVERRIDDEN_BY: 'overrode a control',
 }
 export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: string; caseId: string; onBack: () => void; onSpent: () => void }) {
   const [c, setC] = useState<CaseFile | null>(null)
   const [err, setErr] = useState('')
-  const [doc, setDoc] = useState<Doc | null>(null)
+  const [doc, setDocState] = useState<{ d: Doc; hl?: string } | null>(null)
+  const setDoc = (d: Doc, hl?: string) => setDocState({ d, hl })
   const [entry, setEntry] = useState<string | null>(null)
   const [accuse, setAccuse] = useState(false)
   const [openStep, setOpenStep] = useState<Record<string, boolean>>({})
@@ -56,7 +59,10 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
   ]
 
   const idx = docIndex(c)
-  const trial = normalizeTrial(c.trial ?? c.assessment?.trial ?? (new URLSearchParams(location.search).has('mocktrial') ? mockTrial(c) : null))
+  const rawTrial = c.trial ?? c.assessment?.trial ?? (new URLSearchParams(location.search).has('mocktrial') ? mockTrial(c) : null)
+  const trial = normalizeTrial(rawTrial)
+  const g = gate({ ...c.assessment, money_link_from_document: c.money_link_from_document, trial: rawTrial }, c.verdict)
+  const ruleParsed = new Set(c.trail.flatMap(s => s.hard_links.flatMap(l => l.document_ids)))
   const people = roles(c)
   const openEntry = (tx: string) => setEntry(tx)
 
@@ -75,7 +81,7 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
             <h1>{c.person.name || c.lead.name}</h1>
             <div className="muted">{[c.person.title, c.person.department].filter(Boolean).join(' · ')}</div>
           </div>
-          <div className="conf big"><div className="conf-bar"><i style={{ width: `${Math.round(c.confidence * 100)}%` }} /></div><span>{Math.round(c.confidence * 100)}% confident</span></div>
+          {c.verdict !== 'dismissed' && <GatePills g={g} />}
         </div>
         <p className="cp-headline">{c.headline}</p>
         {c.verdict !== 'dismissed' && <StrengthBar s={strength(c)} />}
@@ -90,8 +96,7 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
             <div key={q} className={`card cp-check ${k.met ? 'yes' : 'no'}`}>
               <div className="cp-q"><span className="mark">{k.met ? '✓' : '✕'}</span><b>{q}</b></div>
               <p className="muted tl-small">{hint}</p>
-              <p className="cp-ev">{k.evidence || 'Nothing in the documents.'}</p>
-              <DocChips docs={k.documents} onDoc={setDoc} />
+              <Claim text={k.evidence} docs={k.documents} ruleParsed={ruleParsed} onDoc={setDoc} />
             </div>
           ))}
         </div>
@@ -103,6 +108,9 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
       {c.verdict !== 'dismissed' && <StoryAndMoney events={story(c)} flows={moneyFlow(c)} company="The company" onEntry={openEntry} />}
 
       {c.verdict !== 'dismissed' && <Roles people={people} />}
+
+      {c.verdict !== 'dismissed' && <CasePeople runId={runId} caseId={caseId} roles={people}
+        onRecord={path => window.open(`/api/records/file/${path}`, '_blank', 'noopener')} />}
 
       <section className="cp-section">
         <h2>How we got here <span className="h2-hint">· every step back to the source records</span></h2>
@@ -125,8 +133,18 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
                     <span className="muted"> · {s.transaction_id}{s.ledger ? ` · ${s.ledger.date} · ${money(s.ledger.amount)}` : ''}</span>
                     <span className="chev" style={{ marginLeft: 'auto' }}>{open ? '▾' : '▸'}</span>
                   </button>
-                  {s.ledger && <p className="tl-small muted">{s.ledger.memo} · keyed by {s.ledger.preparer || '—'}{s.ledger.approver ? `, approved by ${s.ledger.approver}` : ''}</p>}
+                  {s.ledger && (() => {
+                    const realApprover = approvalSetByOther(s)
+                    return <p className="tl-small muted">{s.ledger.memo} · keyed by {s.ledger.preparer || '—'}
+                      {s.ledger.approver && (realApprover
+                        ? <> · <span className="flagtext">Ledger: approved by {s.ledger.approver} · Change history: set by {realApprover} (using {s.ledger.approver}’s id)</span></>
+                        : `, approved by ${s.ledger.approver}`)}</p>
+                  })()}
                   {s.summary && <p className="tr-summary">{s.summary}</p>}
+                  {(() => {
+                    const others = (s.people ?? []).filter(p => p.knowing_involvement && p.name !== c.person.name)
+                    return others.length > 0 && <p className="tl-small"><b>Who else acted:</b> {others.map(p => `${p.name} (${p.involvement.replace(/\.$/, '').toLowerCase()})`).join('; ')}</p>
+                  })()}
                   {s.hard_links.map((l, j) => (
                     <div key={j} className={`hardlink ${l.strength}`}>
                       <b>{l.strength === 'hard' ? 'Hard link' : 'Soft link'}:</b> {l.person_hint || 'someone'} {linkLabel[l.link_type] ?? l.link_type.toLowerCase().replace(/_/g, ' ')}
@@ -157,6 +175,11 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
                 <p className="tl-small"><b>Not to blame:</b></p>
                 <ul className="why">{c.bystanders.map(b => <li key={b.name}><b>{b.name}</b> <span className="muted">· {b.why_not}</span></li>)}</ul>
               </>}
+              {trial && trial.contra.length > 0 && <>
+                <p className="tl-small"><b>Innocent explanations tested:</b> {trial.contra.filter(p => p.ruledOut).length} of {trial.contra.length} refuted</p>
+                <ul className="why">{trial.contra.map((p, i) => <li key={i}><span className={p.ruledOut ? 'oktext' : 'flagtext'}>{p.ruledOut ? '✓ refuted' : '? open'}</span> {p.point}
+                  {p.ruledOutBy.length > 0 && <span className="muted"> · by {p.ruledOutBy.map(id => pretty(idx[id]?.kind) || id).join(', ')}</span>}</li>)}</ul>
+              </>}
               <details className="fullreason"><summary>Full reasoning (what the judges would read)</summary><p>{c.draft.reasoning}</p></details>
             </div>
           </li>
@@ -167,19 +190,35 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
         <div className="card cp-accuse">
           <div><b>{c.accused ? 'Already accused' : 'Ready to decide?'}</b>
             <p className="muted tl-small">The draft cites {c.draft.transaction_ids.length} entries and {c.draft.document_ids.length} documents. You can edit everything before sending; nothing is sent automatically.</p></div>
-          <button className={`btn ${c.verdict === 'suggested' && !c.accused ? 'primary' : ''} big`} onClick={() => setAccuse(true)}>Review the accusation…</button>
+          <button className={`btn ${c.verdict === 'suggested' && !c.accused ? 'primary' : ''} big`} onClick={() => setAccuse(true)}>{c.verdict === 'suggested' ? 'Review the accusation…' : 'Accuse against the gate…'}</button>
         </div>
       )}
 
-      {doc && <DocViewer d={doc} onClose={() => setDoc(null)} />}
+      {doc && <DocViewer d={doc.d} highlight={doc.hl} onClose={() => setDocState(null)} />}
       {entry && <EntryDrawer entry={entry} runId={runId} onClose={() => setEntry(null)} onSpent={onSpent} />}
       {accuse && <AccuseDialog a={{ ...c.assessment, ...c.draft, responsible_person_id: c.person.person_id, responsible_name: c.person.name }}
+        verdict={c.verdict} reason={c.reason} gate={g}
         runId={runId} onClose={() => setAccuse(false)} onSent={() => { setAccuse(false); onSpent() }} />}
     </div>
   )
 }
 
-function DocViewer({ d, onClose }: { d: Doc; onClose: () => void }) {
+/** Terms worth finding in a document: account and person ids, amounts, dates and names from the claim. */
+function terms(claim = ''): string[] {
+  const t = [...claim.matchAll(/ACCT-\d+|p-\d{5}|\d{1,3}(?:,\d{3})*\.\d{2}|\d{4}-\d{2}-\d{2}|[A-Z][a-z]+ [A-Z]\. [A-Z][a-z]+|[A-Z]{2,}-[\w-]+/g)].map(m => m[0])
+  return [...new Set(t.flatMap(x => /^\d/.test(x) && x.includes(',') ? [x, x.replace(/,/g, '')] : [x]))]
+}
+
+function Highlighted({ text, words }: { text: string; words: string[] }) {
+  const ref = useRef<HTMLPreElement>(null)
+  useEffect(() => { ref.current?.querySelector('mark')?.scrollIntoView({ block: 'center' }) }, [text])
+  if (!words.length) return <pre className="doctext">{text}</pre>
+  const re = new RegExp(`(${words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'g')
+  return <pre ref={ref} className="doctext">{text.split(re).map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)}</pre>
+}
+
+function DocViewer({ d, highlight, onClose }: { d: Doc; highlight?: string; onClose: () => void }) {
+  const words = terms(highlight)
   const [text, setText] = useState<{ text: string | null; filename: string; kind: string } | null>(null)
   useEffect(() => { get<{ text: string | null; filename: string; kind: string }>(`/api/documents/${d.document_id}/text`).then(setText).catch(() => setText({ text: null, filename: d.filename, kind: '' })) }, [d.document_id, d.filename])
   return (
@@ -189,9 +228,10 @@ function DocViewer({ d, onClose }: { d: Doc; onClose: () => void }) {
         <div className="drawer-head"><h3 style={{ fontFamily: 'inherit' }}>{kindIcon(d.kind)} {pretty(d.kind) || d.filename}</h3><button className="x" onClick={onClose} aria-label="Close">×</button></div>
         <div className="drawer-body">
           <p className="muted tl-small">{d.filename} · {d.document_id}{d.transaction_id ? ` · behind ${d.transaction_id}` : ''}</p>
+          {highlight && <p className="tl-small">Looking for: {words.length ? words.map(w => <mark key={w}>{w}</mark>).reduce<React.ReactNode[]>((a, x) => [...a, a.length ? ' ' : '', x], []) : <span className="muted">no ids, amounts or names in this claim: read the summary below</span>}</p>}
           {!!d.shows?.length && <div className="summary"><b>What this document shows</b><ul className="why">{d.shows.map((x, i) => <li key={i} className={x.red_flag ? 'flagtext' : ''}>{x.statement}</li>)}</ul></div>}
           {text === null ? <p className="muted">Loading…</p> : text.text
-            ? <pre className="doctext">{text.text}</pre>
+            ? <Highlighted text={text.text} words={words} />
             : <p className="muted">This document is a PDF or image. Open the original to read it.</p>}
           <a className="btn" href={`/api/documents/${d.document_id}`} target="_blank" rel="noreferrer">Download the original</a>
         </div>

@@ -1,4 +1,4 @@
-import { type Doc, type Flow, type NextStep, type PersonRole, type StoryEvent, type Strength, type Trial, docsFor, roleInfo } from './caseInsights'
+import { type Doc, type Flow, type Gate, type NextStep, type PersonRole, type StoryEvent, type Strength, type Trial, docsFor, roleInfo } from './caseInsights'
 import { money } from './format'
 
 type OpenDoc = (d: Doc) => void
@@ -109,7 +109,9 @@ export function ForAndAgainst({ t, idx, onDoc, onEntry }: { t: Trial; idx: Recor
             <li key={i} className={p.ruledOut ? 'ruled' : p.ruledOut === false ? 'open' : ''}>
               <span className={`fa-status ${p.ruledOut ? 'ok' : 'open'}`}>{p.ruledOut ? '✓ Ruled out' : p.ruledOut === false ? '? Still open' : '·'}</span>
               <p>{p.point}</p>
-              {p.answer && <p className="muted tl-small">{p.ruledOut ? 'Ruled out because: ' : ''}{p.answer}</p>}
+              {(p.kind || p.plausibility) && <span className="tl-small muted">{[p.kind && pretty(p.kind), p.plausibility && `${p.plausibility} plausibility`].filter(Boolean).join(' · ')}</span>}
+              {p.answer && <p className="muted tl-small">{p.ruledOut ? 'Ruled out because: ' : 'Judge: '}{p.answer}</p>}
+              {!p.ruledOut && p.wouldRuleOut && <p className="tl-small"><b>Would be ruled out by:</b> {p.wouldRuleOut}</p>}
               {p.ruledOutBy.length > 0 && <><span className="tl-small muted">Ruled out by</span><DocChips docs={docsFor(p.ruledOutBy, idx)} onDoc={onDoc} /></>}
               <DocChips docs={docsFor(p.documents, idx)} onDoc={onDoc} />
             </li>))}</ul>
@@ -117,10 +119,42 @@ export function ForAndAgainst({ t, idx, onDoc, onEntry }: { t: Trial; idx: Recor
         </div>
       </div>
       {(t.conclusion || t.settle) && <div className="card judge">
-        <div><b className="nc-label">The judge’s conclusion{t.ruling ? ` · ${pretty(t.ruling)}` : ''}</b><p>{t.conclusion}</p></div>
-        {t.settle && <div><b className="nc-label">What would settle it</b><p>{t.settle.what}</p>
+        <div><b className="nc-label">The judge’s conclusion{t.ruling ? ` · ${t.ruling === 'review' ? 'needs your judgement' : t.ruling === 'suggested' ? 'accuse' : pretty(t.ruling)}` : ''}{t.rounds === 2 ? ' · after a second round' : ''}</b><p>{t.conclusion}</p></div>
+        {t.settle && <div><b className="nc-label">What would settle it{t.settle.requested ? ' · already requested' : ''}</b><p>{t.settle.what}</p>
           {t.settle.entry && <button className="docchip" onClick={() => onEntry(t.settle!.entry!)}>Open {t.settle.entry} →</button>}</div>}
       </div>}
     </section>
+  )
+}
+
+/** Gate status instead of the AI's confidence: the checks that decide whether to accuse. */
+export function GatePills({ g }: { g: Gate }) {
+  return (
+    <div className="pills gate">
+      <span className={`pill ${g.acted ? 'yes' : 'no'}`}>{g.acted ? '✓' : '✕'} Acted</span>
+      <span className={`pill ${g.money ? 'yes' : 'no'}`}>{g.money ? '✓' : '✕'} Money tied to them</span>
+      {g.tested != null && <span className={`pill ${g.refuted === g.tested ? 'yes' : 'no'}`}>{g.refuted === g.tested ? '✓' : '✕'} Innocent explanations refuted {g.refuted}/{g.tested}</span>}
+    </div>
+  )
+}
+
+/** One claim of a check: the sentence, where it comes from, and the documents (opening at the matching line). */
+export function Claim({ text, docs, ruleParsed, onDoc }: { text: string; docs: Doc[]; ruleParsed: Set<string>; onDoc: (d: Doc, highlight?: string) => void }) {
+  const parsed = docs.some(d => ruleParsed.has(d.document_id))
+  const words = new Set(text.toLowerCase().match(/[a-z0-9-]{4,}/g) ?? [])
+  const quotes = docs.flatMap(d => (d.shows ?? []).map(x => ({ d, line: x.statement, score: (x.statement.toLowerCase().match(/[a-z0-9-]{4,}/g) ?? []).filter(w => words.has(w)).length })))
+    .filter(q => q.score > 1).sort((a, b) => b.score - a.score).slice(0, 2)
+  return (
+    <div className="claim">
+      <p className="cp-ev">“{text || 'Nothing in the documents.'}”</p>
+      {quotes.map((q, i) => <button key={i} className="quote linkish" onClick={() => onDoc(q.d, q.line)}>
+        <span className="muted">{pretty(q.d.kind) || q.d.filename}:</span> {q.line}</button>)}
+      {text && <span className={`src-tag ${parsed ? 'rule' : 'ai'}`} title={parsed ? 'a rule parsed this from the records (hard link)' : 'read by the AI from the documents: check the line'}>{parsed ? 'rule-parsed' : 'AI-read'}</span>}
+      <div className="docchips">{docs.map(d => {
+        const line = (d.shows ?? [])[0]?.statement
+        return <button key={d.document_id} className={`docchip ${ruleParsed.has(d.document_id) ? 'rule' : ''}`} onClick={() => onDoc(d, text)} title={line || d.document_id}>
+          <span>{kindIcon(d.kind)}</span>{pretty(d.kind) || d.filename}</button>
+      })}</div>
+    </div>
   )
 }

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { type Assessment } from './AccuseDialog'
 import CaseView from './CaseView'
 import { get, post } from './api'
-import { nextStep } from './caseInsights'
+import { gate, nextStep } from './caseInsights'
+import { GatePills } from './CaseSections'
 import type { Run } from './runStore'
 
 type Job = {
@@ -35,11 +36,13 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
     history.replaceState(null, '', id ? `#case=${encodeURIComponent(id)}` : location.pathname + location.search)
   }, [])
   const [showDismissed, setShowDismissed] = useState(false)
+  const [warnings, setWarnings] = useState<Record<string, string[]>>({})
   const [err, setErr] = useState('')
 
   const load = useCallback(() => get<{ job: Job; cases: Case[]; team: Team }>(`/api/runs/${runId}/investigation`)
     .then(r => { setJob(r.job); setCases(r.cases); setTeam(r.team) }).catch(e => setErr(String(e))), [runId])
   useEffect(() => { setJob({ status: 'none' }); setCases([]); load() }, [load])
+  useEffect(() => { if (showDismissed) get<Record<string, string[]>>(`/api/runs/${runId}/warnings`).then(setWarnings).catch(() => setWarnings({})) }, [showDismissed, runId])
   useEffect(() => {  // follow a running investigation
     if (job.status !== 'running') return
     const t = setInterval(() => { load(); onSpent() }, 3000)
@@ -164,11 +167,13 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
       {dismissed.length > 0 && (
         <div className="card">
           <button className="linkish card-head" style={{ width: '100%' }} onClick={() => setShowDismissed(s => !s)}>
-            <h2>{showDismissed ? '▾' : '▸'} Dismissed leads ({dismissed.length})</h2><p>the documents explain them</p>
+            <h2>{showDismissed ? '▾' : '▸'} Dismissed leads ({dismissed.length})</h2><p>the documents explain them{showDismissed && Object.keys(warnings).length ? ` · ${dismissed.filter(c => warnings[c.case_id]).length} with a soft warning, listed first` : ''}</p>
           </button>
           {showDismissed && <div className="rowlist" style={{ padding: '0 16px 12px' }}>
-            {dismissed.map(c => <button key={c.case_id} className="row" onClick={() => setOpenCase(c.case_id)}>
-              <span><b>{c.lead_name}</b><div className="meta">{c.lead_type === 'person' ? 'person' : 'supplier / payee'}</div></span><span className="meta">{c.reason}</span><span className="muted">›</span>
+            {[...dismissed].sort((a, b) => Number(!!warnings[b.case_id]) - Number(!!warnings[a.case_id])).map(c => <button key={c.case_id} className={`row ${warnings[c.case_id] ? 'warned' : ''}`} onClick={() => setOpenCase(c.case_id)}>
+              <span><b>{c.lead_name}</b><div className="meta">{c.lead_type === 'person' ? 'person' : 'supplier / payee'}</div>
+                {warnings[c.case_id]?.map((w, i) => <span key={i} className="warnbadge" title="a soft warning in the paperwork: worth a second look">⚠ {w}</span>)}</span>
+              <span className="meta">{c.reason}</span><span className="muted">›</span>
             </button>)}
           </div>}
         </div>
@@ -184,7 +189,6 @@ function Section({ title, hint, children }: { title: string; hint: string; child
 
 function CaseCard({ c, onOpen }: { c: Case; onOpen: () => void }) {
   const a = c.assessment
-  const checks: [string, boolean | undefined][] = [['Acted', a.knowledge?.met], ['Money tied to them', a.benefit?.met || !!(a as Assessment & { money_link_from_document?: string }).money_link_from_document], ['Hid it', a.concealment?.met]]
   const headline = a.headline || a.reasoning
   return (
     <button className={`card casecard ${c.accused === 1 ? 'right' : c.accused === 0 ? 'wrong' : c.verdict}`} onClick={onOpen}>
@@ -193,7 +197,7 @@ function CaseCard({ c, onOpen }: { c: Case; onOpen: () => void }) {
           <div className="cc-name">{c.person_name || c.lead_name} {c.accused != null && <span className={`tag ${c.accused === 1 ? 'ok' : c.accused === 0 ? 'bad' : ''}`}>{c.accused === 1 ? 'accused · confirmed correct' : c.accused === 0 ? 'accused · wrong' : 'accused · result pending'}</span>}</div>
           <div className="muted cc-sub">{c.title}{c.title && ' · '}via {c.lead_type === 'person' ? 'person' : 'supplier/payee'} lead {c.lead_name}</div>
         </div>
-        <div className="conf"><div className="conf-bar"><i style={{ width: `${Math.round(c.confidence * 100)}%` }} /></div><span>{Math.round(c.confidence * 100)}% confident</span></div>
+        <span className={`sev ${c.verdict === 'suggested' ? 'high' : 'med'}`}>{c.verdict === 'suggested' ? 'passes the gate' : 'fails the gate'}</span>
       </div>
       <p className="cc-headline clamp">{headline}</p>
       {c.verdict === 'review' && c.accused == null && (() => {
@@ -201,7 +205,7 @@ function CaseCard({ c, onOpen }: { c: Case; onOpen: () => void }) {
         return <div className="cc-next"><p><b>Why not yet:</b> {c.reason}</p><p><b>Check next:</b> {n.check}{n.entries.length ? ` Suggested entries: ${n.entries.join(', ')}.` : ''}</p></div>
       })()}
       <div className="cc-actions">
-        <div className="pills">{checks.map(([k, v]) => <span key={k} className={`pill ${v ? 'yes' : 'no'}`}>{v ? '✓' : '✕'} {k}</span>)}</div>
+        <GatePills g={gate(a as Parameters<typeof gate>[0], c.verdict)} />
         <span className="spacer" /><span className="open-case">Open case →</span>
       </div>
     </button>

@@ -3,14 +3,15 @@ import { get } from './api'
 import Investigate from './Leads'
 import Ledger from './Ledger'
 import Report from './Report'
+import Company from './Company'
 import Runs from './Runs'
 import { type Run, saveRun, savedRun } from './runStore'
 
 type Usage = { remote: { metered_units: number }; local_units: number; budget: number }
-type View = 'report' | 'investigate' | 'ledger' | 'runs'
+type View = 'report' | 'investigate' | 'ledger' | 'runs' | 'company'
 
 export default function App() {
-  const [view, setView] = useState<View>('report')
+  const [view, setView] = useState<View>(location.hash.startsWith('#company') ? 'company' : 'report')
   const [usage, setUsage] = useState<Usage | null>(null)
   const [runs, setRuns] = useState<Run[]>([])
   const [runId, setRunId] = useState(savedRun())
@@ -36,6 +37,7 @@ export default function App() {
           <button className={view === 'report' ? 'on' : ''} onClick={() => setView('report')}>Investigation</button>
           <button className={view === 'investigate' ? 'on' : ''} onClick={() => setView('investigate')}>Leads</button>
           <button className={view === 'ledger' ? 'on' : ''} onClick={() => setView('ledger')}>Ledger</button>
+          <button className={view === 'company' ? 'on' : ''} onClick={() => setView('company')}>Company</button>
           <button className={view === 'runs' ? 'on' : ''} onClick={() => setView('runs')}>Runs</button>
         </nav>
         <div className="runbox" title="The run you are working in. Requests are logged against it.">
@@ -52,6 +54,7 @@ export default function App() {
       {view === 'investigate' && <Investigate key={runId} runId={runId} onSpent={refresh} />}
       {view === 'report' && <Report run={run} onSpent={refresh} />}
       {view === 'ledger' && <Ledger runId={runId} onSpent={refresh} />}
+      {view === 'company' && <Company key={runId} runId={runId} onOpenCase={id => { history.replaceState(null, '', `#case=${encodeURIComponent(id)}`); setView('report') }} />}
       {view === 'runs' && <Runs runs={runs} current={runId} onSwitch={switchRun} onChanged={refresh} />}
     </>
   )
