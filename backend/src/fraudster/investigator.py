@@ -21,7 +21,7 @@ from typing import Literal
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from . import evidence, hard_links, runs
+from . import evidence, hard_links, records, runs
 from .config import settings
 from .db import client, query_dicts
 from .llm import gemini
@@ -59,6 +59,13 @@ class Bystander(BaseModel):
     why_not: str
 
 
+class CoResponsible(BaseModel):
+    name: str = Field(description="Full name of another person who ALSO took part, exactly as in the records")
+    person_id: str = Field("", description="p-... id if known")
+    act: str = Field(description="What THEY did themselves, one sentence (each person needs their own documented act)")
+    document_ids: list[str] = Field(default_factory=list, description="Documents that show their act")
+
+
 class Assessment(BaseModel):
     responsible_name: str = Field(description="Full name of the person responsible, exactly as in the records; empty if none")
     responsible_person_id: str = Field("", description="p-... id if known")
@@ -66,7 +73,18 @@ class Assessment(BaseModel):
     confidence: float = Field(description="0 to 1")
     knowledge: Criterion = Field(description="Did they act: requested, approved, changed, created or own the counterparty? Receiving money alone is not knowledge.")
     benefit: Criterion = Field(description="Personal gain, or a target depends on it?")
-    concealment: Criterion = Field(description="Control bypassed, interest not declared, own record, pressure applied?")
+    concealment: Criterion = Field(description="Control bypassed, interest not declared, own record, pressure applied, "
+                                               "or (books misstated) reversed or credited after the period end?")
+    scheme_kind: Literal["money_taken", "books_misstated", "none"] = Field(
+        "money_taken", description="money_taken: someone pockets money. books_misstated: the books are made to look "
+                                   "better (sales booked early or never shipped and credited after period end, round-trip "
+                                   "sales, everyday costs booked as assets, stock counted but not there, write-offs or "
+                                   "accruals to move results) usually to reach a target; nobody pockets money")
+    motive: Criterion = Field(default_factory=lambda: Criterion(met=False, evidence=""),
+                              description="books_misstated only: a documented target, bonus, incentive or covenant that "
+                                          "the misstatement serves (incentive statements, minutes, covenant certificates)")
+    also_responsible: list[CoResponsible] = Field(
+        default_factory=list, description="Other people who also took part (a scheme may need two), each with their own act")
     bystanders: list[Bystander] = Field(default_factory=list, description="People on the entries who are not responsible, and why")
     transaction_ids: list[str] = Field(default_factory=list, description="Entries that are part of what they did")
     document_ids: list[str] = Field(default_factory=list, description="Up to 20 received documents that prove it")
@@ -116,7 +134,15 @@ changing the record or tied to the account. The approver on the ledger line may 
 change history can show someone else recording the approval under the approver's id (that person acted, the
 named approver did not) - check it before naming an approver. Name the responsible person, which may differ from the lead (a
 supplier lead points to the employee behind it). Explain why the clerk or approver on the ledger line is not
-to blame when that holds. Never invent names, ids or documents."""
+to blame when that holds. Never invent names, ids or documents.
+Books made to look better (scheme_kind books_misstated: revenue cut-off, sales without shipment, round trips,
+everyday costs capitalised as assets, stock counted but not there, thin write-offs, accruals that move results)
+need no money tie. Recommend accuse only with all three: a documented act by the person (they booked it,
+instructed it, overrode a hold, signed it off), a documented motive (a target, bonus or covenant the result
+serves: incentive statements, board or management minutes, covenant certificates - the company records below are
+free to cite by their rec:... id), and concealment or a reversal or credit after the period end. Genuine returns,
+bill-and-hold contracts, real capital purchases, documented shrinkage and normal accruals are innocent.
+If two people each did their own part, name the second one in also_responsible with their act."""
 
 
 # ---------- storage ----------
@@ -309,10 +335,19 @@ def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: s
         return {"recommendation": "request_more", "reasoning": "No documents held for this lead in this run yet.",
                 "confidence": 0, "summary": "nothing to assess yet"}
     docs = {d["document_id"] for f in related.values() for d in f.get("documents", [])}
+    target = bool(target_rules(dataset, set(related)))  # ledger signals of a target-driven scheme on these entries
+    people = sorted({p.get("name", "") for f in related.values() for p in f.get("people", []) if p.get("name")})
+    recs = records.context(dataset, people, [lead_name] if lead_type == "counterparty" else [], motive=target)
+    docs |= recs["ids"]
     prompt = (f"Lead: {lead_type} {lead_name or lead_id} ({lead_id}).\nExtracted facts per entry (JSON):\n"
-              + json.dumps(related, default=str)[:60_000] + f"\nDocument ids you may cite: {sorted(docs)}")
+              + json.dumps(related, default=str)[:60_000]
+              + "\n\nCompany records (free; cite by id):\n" + json.dumps(recs["documents"], default=str)
+              + f"\nDocument ids you may cite: {sorted(docs)}")
     a = _ask(settings().gemini_model, SYSTEM_ASSESS, prompt, Assessment)
     a["document_ids"] = [d for d in a.get("document_ids", []) if d in docs][:20]
+    for k in ("knowledge", "benefit", "concealment", "motive"):
+        if isinstance(a.get(k), dict):
+            a[k]["document_ids"] = [d for d in a[k].get("document_ids", []) if d in docs]
     a["transaction_ids"] = [t for t in a.get("transaction_ids", []) if t in held_ids or t in lead_entries][:100]
     if a.get("recommendation") == "drop" and any(x.get("link_type") == "STAFF_WARNING" for f in related.values()
                                                   for x in f.get("hard_links", [])):
@@ -324,9 +359,37 @@ def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: s
                         {"n": name, "p": a.get("responsible_person_id", "")}) if name else []
     if match:
         a["responsible_person_id"], a["employee_no"], a["title"] = match[0]["person_id"], match[0]["employee_no"], match[0]["title"]
+    co = []
+    for c in a.get("also_responsible") or []:  # other people who took part: each resolved, each with their own act
+        m = query_dicts(dataset, "SELECT person_id, title FROM people WHERE name = {n:String} OR person_id = {p:String} LIMIT 1",
+                        {"n": (c.get("name") or "").strip(), "p": c.get("person_id", "")})
+        if m and m[0]["person_id"] != a.get("responsible_person_id"):
+            co.append({**c, "person_id": m[0]["person_id"], "title": m[0]["title"],
+                       "document_ids": [d for d in c.get("document_ids", []) if d in docs]})
+    a["also_responsible"] = co
+    a["target_rules"] = target_rules(dataset, set(related))
     _hard_link_check(dataset, a, related)
     a["summary"] = (f"{name or 'Nobody'} · {a.get('recommendation')} · confidence {a.get('confidence', 0):.0%}")
     return a
+
+
+# Ledger rules that point at books made to look better (our own rule catalog, the same for every dataset):
+# year-end sales credited after period end / unshipped / per sales rep, assets debited outside a purchase,
+# stock adjustments and write-offs, period-end manual journals.
+TARGET_RULES = {"R12", "R12b", "R12c", "R15", "R16", "R17"}
+TARGET_BRANCH = "Financial statement"
+
+
+def target_rules(dataset: str, txs: set[str]) -> list[str]:
+    """Target-driven rules fired on these entries (one query)."""
+    if not txs:
+        return []
+    try:
+        rows = query_dicts(dataset, """SELECT DISTINCT rule, acfe_branch FROM signals_scored
+                                       WHERE entry_number IN {t:Array(String)}""", {"t": sorted(txs)})
+    except Exception:  # noqa: BLE001 - pipeline not run yet
+        return []
+    return sorted({r["rule"] for r in rows if r["rule"] in TARGET_RULES or r["acfe_branch"] == TARGET_BRANCH})
 
 
 def _hard_link_check(dataset: str, a: dict, related: dict[str, dict]) -> None:
@@ -342,6 +405,10 @@ def _hard_link_check(dataset: str, a: dict, related: dict[str, dict]) -> None:
     # Every document link on the case's entries (any person, hard or soft): the verdict checks who acted from these.
     a["links"] = [x for f in related.values() for x in f.get("hard_links", [])][:80]
     if mine or a.get("recommendation") != "accuse":
+        return
+    if a.get("scheme_kind") == "books_misstated":  # nobody pockets money: the verdict's own standard applies
+        a["hard_link_warning"] = ("Books made to look better: no money tie expected. Check the act, the motive (target, "
+                                  "bonus, covenant) and the reversal after period end before sending.")
         return
     rows = query_dicts(dataset, "SELECT control_breach_only FROM person_scores WHERE person_id = {p:String}", {"p": pid}) if pid else []
     if rows and rows[0]["control_breach_only"]:

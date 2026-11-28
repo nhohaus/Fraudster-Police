@@ -354,10 +354,12 @@ def _try(job: Job, client_: PbcClient, lead: dict, a: dict, spent: int) -> tuple
         return a, spent
     _annotate(job.dataset, [{"assessment": a}])
     if _verdict(a)[0] != "suggested":
+        _try_co(job, lead, a)  # the main person failing does not clear the others
         return a, spent
     name = lead["lead_name"]
     a["trial"] = trial.run(job.dataset, job.run_id, lead, a)
     job.event(f"{name}: trial -> {a['trial']['conclusion']}: {a['trial']['reason'][:160]}")
+    _try_co(job, lead, a)
     settle = a["trial"].get("settling_entry")
     if a["trial"]["conclusion"] == "suggested" or not settle or spent >= PER_LEAD or job.stop_requested():
         return a, spent
@@ -379,7 +381,37 @@ def _try(job: Job, client_: PbcClient, lead: dict, a: dict, spent: int) -> tuple
     b["trial"] = trial.run(job.dataset, job.run_id, lead, b, rounds=2)
     b["trial"]["settling_entry"] = b["trial"].get("settling_entry") or {**settle, "requested": True}
     job.event(f"{name}: trial after {tx} -> {b['trial']['conclusion']}: {b['trial']['reason'][:160]}")
+    _try_co(job, lead, b)
     return b, spent
+
+
+def _try_co(job: Job, lead: dict, a: dict) -> None:
+    """Each other person named as also responsible gets their own trial if their own case passes the verdict."""
+    for i, p in enumerate(persons(a)[1:]):
+        if _verdict({**p, "needs_trial": False})[0] == "suggested":
+            a["also_responsible"][i]["trial"] = trial.run(job.dataset, job.run_id, lead, p)
+            job.event(f"{lead['lead_name']}: trial of {p['responsible_name']} -> {a['also_responsible'][i]['trial']['conclusion']}")
+
+
+def persons(a: dict) -> list[dict]:
+    """The case's responsible person first, then one assessment per other person named as also responsible.
+    They share the evidence (entries, documents, links); each has only their OWN act as knowledge and their own
+    trial. The money link and motive are shared (the same scheme)."""
+    out = [a]
+    for c in a.get("also_responsible") or []:
+        if not c.get("person_id"):
+            continue
+        b = {k: v for k, v in a.items() if k not in ("also_responsible", "trial", "hard_links", "headline")}
+        b.update({"responsible_name": c["name"], "responsible_person_id": c["person_id"], "title": c.get("title", ""),
+                  "knowledge": {"met": bool(c.get("document_ids")), "evidence": c.get("act", ""),
+                                "document_ids": c.get("document_ids", [])},
+                  "co_with": [a.get("responsible_name", "")], "trial": c.get("trial"),
+                  "needs_trial": settings().trial_enabled})
+        b["hard_links"] = [x for x in _links(a) if x.get("strength") == "hard" and _names(x, c["person_id"], c["name"])]
+        out.append(b)
+    if len(out) > 1:
+        a["co_with"] = [c["name"] for c in a["also_responsible"] if c.get("person_id")]
+    return out
 
 
 # Hard links that tie MONEY to a person: an account in their name or household, a registry owner who is them or
@@ -393,7 +425,8 @@ MONEY_LINKS = {"ACCOUNT_FIRST_PAID_FOR_OTHER", "HOLDER_IS_OTHER_STAFF", "HOLDER_
 ACTOR_LINKS = {"BANK_DETAILS_CHANGED_BY", "RECORD_CREATED_BY", "SUPPLIER_ONBOARDED_BY", "REQUESTED_AND_ACCEPTED",
                "LEAVER_REACTIVATED_BY", "CLAIM_EXCEEDS_RECEIPT", "APPROVAL_SET_BY_OTHER", "PAYEE_IDENTITY_MISMATCH"}
 # Weaker document acts: count only together with keying/approving a cited entry themselves.
-LEDGER_ACT_LINKS = {"ACCOUNT_KEYED_BY", "SELF_APPROVAL_RECORDED", "CONTROL_OVERRIDDEN_BY", "CLAIM_SUBMITTED_BY"}
+LEDGER_ACT_LINKS = {"ACCOUNT_KEYED_BY", "SELF_APPROVAL_RECORDED", "CONTROL_OVERRIDDEN_BY", "CLAIM_SUBMITTED_BY",
+                    "INSTRUCTION_BY"}
 
 _PID = re.compile(r"p-\d+")
 
@@ -424,6 +457,7 @@ def _annotate(dataset: str, results: list[dict]) -> None:
     rows = query_dicts(dataset, """SELECT entry_number, preparer_id, approver_id FROM entries
                                    WHERE entry_number IN {t:Array(String)}""", {"t": txs})
     by_tx = {r["entry_number"]: {r["preparer_id"], r["approver_id"]} - {""} for r in rows}
+    rules = _target_rules_by_tx(dataset, txs)
     for r in results:
         a = r["assessment"]
         actors = {t: set(by_tx.get(t, set())) for t in a.get("transaction_ids") or []}
@@ -434,6 +468,20 @@ def _annotate(dataset: str, results: list[dict]) -> None:
                 actors[link["transaction_id"]] -= set(used[:1])
                 actors[link["transaction_id"]] |= set(changer[:1])
         a["entry_actors"] = sorted(set().union(*actors.values())) if actors else []
+        a["target_rules"] = sorted(set(a.get("target_rules") or []).union(*[rules.get(t, set()) for t in actors]))
+
+
+def _target_rules_by_tx(dataset: str, txs: list[str]) -> dict[str, set[str]]:
+    try:
+        rows = query_dicts(dataset, """SELECT DISTINCT entry_number, rule, acfe_branch FROM signals_scored
+                                       WHERE entry_number IN {t:Array(String)}""", {"t": txs})
+    except Exception:  # noqa: BLE001 - pipeline not run yet / test stub
+        return {}
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        if r.get("rule") in investigator.TARGET_RULES or r.get("acfe_branch") == investigator.TARGET_BRANCH:
+            out.setdefault(r["entry_number"], set()).add(r["rule"])
+    return out
 
 
 def _acted(a: dict) -> tuple[bool, str]:
@@ -489,11 +537,15 @@ def _verdict(a: dict) -> tuple[str, str]:
     acted, _ = _acted(a)
     others = _other_actors(a)
     pointer = f"; the documents show {', '.join(others)} acting: investigate them" if others else ""
+    if a.get("scheme_kind") == "books_misstated":
+        return _verdict_misstated(a, met, pointer)
     if "knowledge" in met and not acted:  # passive payee or beneficiary: never an accusation of this person
         return "dismissed", "the documents only show this person as the payee or beneficiary, not as the one who acted" + pointer
     if (a.get("recommendation") == "accuse" and "knowledge" in met and "benefit" in met
             and a.get("confidence", 0) >= MIN_CONFIDENCE):
         t = a.get("trial")
+        if a.get("needs_trial") and not t:
+            return "review", "not yet tried: the pro/contra trial has not run for this person"
         if t and t.get("conclusion") != "suggested":  # an innocent explanation survived the pro/contra trial
             return "review", f"trial: {t.get('reason', '')}"[:600]
         return "suggested", f"{len(met)} of 3 checks met: they acted and the money is tied to them; confidence {a.get('confidence', 0):.0%}"
@@ -506,10 +558,44 @@ def _verdict(a: dict) -> tuple[str, str]:
     return "review", f"confidence {a.get('confidence', 0):.0%} or the AI asked for more evidence"
 
 
+def _verdict_misstated(a: dict, met: list[str], pointer: str) -> tuple[str, str]:
+    """Books made to look better (nobody pockets money): a ledger signal of such a scheme on the case's entries,
+    the person's own documented act (they booked, approved or instructed it, or a document names them acting),
+    a documented motive (target, bonus, covenant) and concealment or a reversal after the period end."""
+    pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
+    if not a.get("target_rules"):
+        return "review", "called a misstatement, but no ledger signal of one (cut-off, unshipped sale, capitalised cost, stock write-off, period-end journal) on its entries"
+    acted = _acted(a)[0] or pid in (a.get("entry_actors") or []) or any(
+        _names(x, pid, name) for x in _links(a) if x.get("link_type") in ACTOR_LINKS | LEDGER_ACT_LINKS)
+    knew = "knowledge" in met and bool((a.get("knowledge") or {}).get("document_ids"))
+    mine = [x for x in _links(a) if _names(x, pid, name)]
+    motive = (a.get("motive") or {}).get("met") and bool((a.get("motive") or {}).get("document_ids"))
+    if any(x.get("link_type") == "TARGET_MET_BY_LATER_CREDITED" for x in mine):
+        motive = True  # the incentive statement itself shows the target depended on the later-credited sales
+    elif any(x.get("link_type") == "TARGET_MISSED_ANYWAY" for x in mine):
+        return "review", "the incentive statement shows the target was missed even with the later-credited sales: no target depended on them"
+    if not (acted and knew):
+        return "review", "books made to look better, but no document shows this person booking, instructing or signing it off" + pointer
+    if not motive:
+        return "review", "books made to look better, but no document shows a target, bonus or covenant it served"
+    if "concealment" not in met:
+        return "review", "books made to look better, but no concealment or reversal after the period end is documented"
+    if a.get("recommendation") != "accuse" or a.get("confidence", 0) < MIN_CONFIDENCE:
+        return "review", f"confidence {a.get('confidence', 0):.0%} or the AI asked for more evidence"
+    t = a.get("trial")
+    if a.get("needs_trial") and not t:
+        return "review", "not yet tried: the pro/contra trial has not run for this person"
+    if t and t.get("conclusion") != "suggested":
+        return "review", f"trial: {t.get('reason', '')}"[:600]
+    return "suggested", f"books made to look better ({', '.join(a['target_rules'])}): they acted, a documented motive, and it was hidden or reversed"
+
+
 def _conclude(dataset: str, run_id: str, job_id: str, results: list[dict]) -> dict[str, int]:
     """Merge lead results per responsible person and write run_cases. Returns counts per verdict."""
     rank = {"suggested": 0, "review": 1, "dismissed": 2}
     _annotate(dataset, results)
+    # A lead that names several responsible people becomes one case per person, sharing the evidence.
+    results = [{**r, "assessment": p} for r in results for p in persons(r["assessment"])]
     best: dict[str, tuple] = {}  # one case per responsible person; leads without a person stay separate
     for r in results:
         a = r["assessment"]
@@ -572,12 +658,13 @@ def _run(job: Job) -> None:
                         r = f.result()
                         _annotate(job.dataset, [r])
                         results.append(r)
-                        verdict, _ = _verdict(r["assessment"])
-                        pid = r["assessment"].get("responsible_person_id")
-                        if verdict == "suggested" and pid and pid not in found and pid not in skipped:
-                            found.add(pid)
-                            job.progress["found"] = len(found)
-                            job.event(f"Found {len(found)} of {target}: {r['assessment'].get('responsible_name')}")
+                        for p in persons(r["assessment"]):
+                            verdict, _ = _verdict(p)
+                            pid = p.get("responsible_person_id")
+                            if verdict == "suggested" and pid and pid not in found and pid not in skipped:
+                                found.add(pid)
+                                job.progress["found"] = len(found)
+                                job.event(f"Found {len(found)} of {target}: {p.get('responsible_name')}")
                     except Exception as e:  # noqa: BLE001 - one bad lead must not stop the investigation
                         job.event(f"{lead['lead_name']}: failed ({e})")
                     job.bump(leads_done=1)
