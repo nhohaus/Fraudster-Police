@@ -16,10 +16,11 @@ mise exec -- gcloud auth login && mise exec -- gcloud auth application-default l
 mise run setup             # Python + npm deps, starts ClickHouse in Docker
 mise run download          # free ledger + records zip for practice
 mise run load              # load them into ClickHouse
+mise run pipeline          # parsing, rules R01-R18, checks A01-A07, scores, PBC picks (free, ~25 s)
 mise run dev               # API on :8000, UI on http://localhost:5173
 ```
 
-For the Final: `DATASET=final mise run download && DATASET=final mise run load`, and set `DATASET=final` in `.env`.
+For the Final: `DATASET=final mise run download && DATASET=final mise run load && DATASET=final mise run pipeline`, and set `DATASET=final` in `.env`.
 
 ## Tasks
 
@@ -52,7 +53,8 @@ uv run --project backend python -m fraudster.pbc_client GJ-2025-0008743 --downlo
 ## Layout
 
 ```
-backend/src/fraudster/   config, download, load (ClickHouse), pbc_client (metered), app (FastAPI)
+backend/src/fraudster/   config, download, load (ClickHouse), pipeline + sql/ (detection), leads (case API),
+                         pbc_client (metered), llm (Gemini), app (FastAPI)
 backend/tests/
 frontend/                React + Vite UI (proxies /api to :8000 in dev)
 data/<dataset>/          free downloads (git-ignored, `mise run download`)
