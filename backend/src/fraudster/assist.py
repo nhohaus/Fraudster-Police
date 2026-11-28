@@ -131,3 +131,9 @@ def investigate(run_id: str, body: InvestigateBody, dataset: str | None = None):
 def investigation(run_id: str, dataset: str | None = None):
     d = _ds(dataset)
     return {"job": autorun.status(d, run_id), "cases": autorun.cases(d, run_id)}
+
+
+@router.post("/runs/{run_id}/investigation/stop")
+def investigation_stop(run_id: str, dataset: str | None = None):
+    """Stop starting new leads and requests; the job writes up the leads it finished."""
+    return autorun.stop(_ds(dataset), run_id)

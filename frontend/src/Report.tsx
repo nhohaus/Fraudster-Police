@@ -5,7 +5,7 @@ import EntryDrawer from './EntryPanel'
 import type { Run } from './runStore'
 
 type Job = {
-  job_id?: string; status: 'none' | 'running' | 'done' | 'failed' | 'stalled'; phase?: string; started_at?: string; updated_at?: string
+  job_id?: string; status: 'none' | 'running' | 'done' | 'failed' | 'stalled' | 'stopped'; phase?: string; started_at?: string; updated_at?: string
   params?: { budget: number; max_leads: number; target?: number }
   progress?: { target?: number; found?: number; leads_total: number; leads_done: number; units_used: number; real_units: number; documents: number
     suggested: number; review: number; dismissed: number; events: { at: string; text: string }[] }
@@ -49,6 +49,11 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
     const t = setInterval(() => { load(); onSpent() }, 3000)
     return () => clearInterval(t)
   }, [job.status, load, onSpent])
+
+  async function stop() {
+    if (!confirm('Stop the investigation?\n\nIt starts no new leads or document requests, finishes the leads in progress and writes up what it found.')) return
+    try { setJob(await post<Job>(`/api/runs/${runId}/investigation/stop`, {})); load() } catch (e) { setErr(String(e)) }
+  }
 
   async function start() {
     if (!confirm(`Start a full investigation in "${run?.name ?? 'Baseline'}"?\n\nIt works through the leads until it has ${target} people to suggest, or has used ${budget} run units (entries the team already has cost no real units). It never sends an accusation.`)) return
@@ -99,13 +104,21 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
           <div className="bigbar"><i style={{ width: `${p.target ? Math.max(3, ((p.found ?? 0) / p.target) * 100) : 3}%` }} /></div>
           <div className="bigbar thin"><i style={{ width: `${Math.min(100, (p.units_used / (job.params?.budget || 1)) * 100)}%` }} /></div>
           <ul className="feed">{[...p.events].reverse().slice(0, 8).map((e, i) => <li key={i}><span className="muted">{e.at}</span> {e.text}</li>)}</ul>
-          <p className="hint">You can leave this page; the investigation keeps running.</p>
+          <div className="cc-actions"><p className="hint" style={{ margin: 0 }}>You can leave this page; the investigation keeps running.</p>
+            <span className="spacer" /><button className="btn" onClick={stop}>Stop</button></div>
         </div>
       )}
 
-      {(job.status === 'failed' || job.status === 'stalled') && (
-        <div className="notice">The last investigation {job.status === 'failed' ? 'stopped with an error' : 'was interrupted'}. Start it again; documents already requested are reused for free.</div>
+      {job.status === 'failed' && (
+        <div className="notice">The last investigation stopped with an error. Start it again; documents already requested are reused for free.</div>
       )}
+      {job.status === 'stalled' && (
+        <div className="notice" style={{ alignItems: 'center' }}>
+          <span>The last investigation was interrupted (the server restarted, e.g. for an update). Leads it finished are saved.</span>
+          <button className="btn" style={{ marginLeft: 'auto' }} onClick={stop}>Write up what it found</button>
+        </div>
+      )}
+      {job.status === 'stopped' && <div className="notice ok">Stopped by a person. The report below covers the leads it finished.</div>}
 
       {p && job.status !== 'none' && (
         <div className="kpis">

@@ -42,7 +42,15 @@ DDL = [
         verdict LowCardinality(String), person_id String, person_name String, confidence Float64,
         reason String, assessment String, entries Array(String), updated_at DateTime64(3)
     ) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (run_id, case_id)""",
+    # Each lead's result, saved the moment it is done: survives crashes, stops and redeploys.
+    """CREATE TABLE IF NOT EXISTS run_leads (
+        run_id String, job_id String, lead_type String, lead_id String, lead_name String, spent UInt16,
+        result String, at DateTime64(3)
+    ) ENGINE = ReplacingMergeTree(at) ORDER BY (run_id, job_id, lead_type, lead_id)""",
+    """CREATE TABLE IF NOT EXISTS run_job_stops (run_id String, job_id String, at DateTime64(3))
+    ENGINE = MergeTree ORDER BY (run_id, job_id)""",
 ]
+ALIVE_SECONDS = 300  # a running job writes an event at least every few minutes; silence longer than this = gone
 
 PER_LEAD = 2
 WORKERS = 4
@@ -72,7 +80,16 @@ class Job:
         self.progress = {"target": int(params.get("target", 0)), "found": 0, "leads_total": 0, "leads_done": 0, "units_used": 0, "real_units": 0, "documents": 0,
                          "suggested": 0, "review": 0, "dismissed": 0, "events": []}
         self.status, self.phase = "running", "plan"
+        self._stop_checked, self._stopped = 0.0, False
         self.save("running", "plan")
+
+    def stop_requested(self) -> bool:
+        """True once a person pressed Stop (checked at most every 5 s)."""
+        if not self._stopped and time.time() - self._stop_checked > 5:
+            self._stop_checked = time.time()
+            self._stopped = bool(query_dicts(self.dataset, "SELECT 1 FROM run_job_stops WHERE job_id = {j:String} LIMIT 1",
+                                             {"j": self.job_id}))
+        return self._stopped
 
     def event(self, text: str) -> None:
         with self.lock:
@@ -147,7 +164,7 @@ def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
     spent, entries, assessment = 0, list(lead["entries"]), None
     for _ in range(PER_LEAD):
         tx = next((e for e in entries if e not in runs.requested(job.dataset, job.run_id)), None)
-        if tx is None:
+        if tx is None or job.stop_requested():
             break
         job.event(f"{name}: requesting {tx}")
         if not _request(job, client_, tx):
@@ -160,9 +177,13 @@ def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
         if assessment.get("recommendation") != "request_more":
             break
         entries += [e for e in assessment.get("next_entries", []) if e not in entries]
-    if assessment is None:  # nothing requested (budget) but maybe documents already held
+    if assessment is None:  # nothing requested (budget/stop) but maybe documents already held
         assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name)
-    return {**lead, "assessment": assessment, "spent": spent}
+    result = {**lead, "assessment": assessment, "spent": spent}
+    client(job.dataset).insert("run_leads", [[job.run_id, job.job_id, lead["lead_type"], lead["lead_id"], name, spent,
+                                              json.dumps(result, default=str), _now()]],
+                               column_names=["run_id", "job_id", "lead_type", "lead_id", "lead_name", "spent", "result", "at"])
+    return result
 
 
 def _verdict(a: dict) -> tuple[str, str]:
@@ -180,7 +201,8 @@ def _verdict(a: dict) -> tuple[str, str]:
     return "review", f"confidence {a.get('confidence', 0):.0%} or the AI asked for more evidence"
 
 
-def _conclude(job: Job, results: list[dict]) -> None:
+def _conclude(dataset: str, run_id: str, job_id: str, results: list[dict]) -> dict[str, int]:
+    """Merge lead results per responsible person and write run_cases. Returns counts per verdict."""
     rank = {"suggested": 0, "review": 1, "dismissed": 2}
     best: dict[str, tuple] = {}  # one case per responsible person; leads without a person stay separate
     for r in results:
@@ -189,24 +211,30 @@ def _conclude(job: Job, results: list[dict]) -> None:
         key = a.get("responsible_person_id") or f"{r['lead_type']}:{r['lead_id']}"
         cand = (rank[verdict], -float(a.get("confidence") or 0), verdict, reason, r)
         if key in best:  # same person reached through two leads: keep the stronger case, pool the evidence
-            keep, other = (cand, best[key]) if cand < best[key] else (best[key], cand)
+            keep, other = (cand, best[key]) if cand[:2] < best[key][:2] else (best[key], cand)  # compare verdict+confidence only
             ka, oa = keep[4]["assessment"], other[4]["assessment"]
             ka["transaction_ids"] = list(dict.fromkeys([*ka.get("transaction_ids", []), *oa.get("transaction_ids", [])]))[:100]
             ka["document_ids"] = list(dict.fromkeys([*ka.get("document_ids", []), *oa.get("document_ids", [])]))[:20]
             ka.setdefault("also_via", []).append(other[4]["lead_name"])
             cand = keep
         best[key] = cand
-    rows = []
+    rows, counts = [], {"suggested": 0, "review": 0, "dismissed": 0}
     for key, (_, _, verdict, reason, r) in best.items():
         a = r["assessment"]
-        job.bump(**{verdict: 1})
-        rows.append([job.run_id, job.job_id, key, r["lead_type"], r["lead_id"], r["lead_name"], verdict,
+        counts[verdict] += 1
+        rows.append([run_id, job_id, key, r["lead_type"], r["lead_id"], r["lead_name"], verdict,
                      a.get("responsible_person_id", ""), a.get("responsible_name", ""), float(a.get("confidence") or 0),
                      reason, json.dumps(a, default=str), a.get("transaction_ids", []), _now()])
     if rows:
-        client(job.dataset).insert("run_cases", rows, column_names=[
+        client(dataset).insert("run_cases", rows, column_names=[
             "run_id", "job_id", "case_id", "lead_type", "lead_id", "lead_name", "verdict", "person_id", "person_name",
             "confidence", "reason", "assessment", "entries", "updated_at"])
+    return counts
+
+
+def _saved_results(dataset: str, job_id: str) -> list[dict]:
+    rows = query_dicts(dataset, "SELECT result FROM run_leads FINAL WHERE job_id = {j:String}", {"j": job_id})
+    return [json.loads(r["result"]) for r in rows]
 
 
 def _run(job: Job) -> None:
@@ -221,7 +249,8 @@ def _run(job: Job) -> None:
         with ThreadPoolExecutor(WORKERS) as pool:
             while queue or active:
                 # Start new leads only while we still need people and have units left.
-                while queue and len(active) < WORKERS and len(found) < target and job.budget_left > 0:
+                while (queue and len(active) < WORKERS and len(found) < target and job.budget_left > 0
+                       and not job.stop_requested()):
                     lead = queue.pop(0)
                     active[pool.submit(_work_lead, job, shared, lead)] = lead
                 if not active:
@@ -242,12 +271,14 @@ def _run(job: Job) -> None:
                         job.event(f"{lead['lead_name']}: failed ({e})")
                     job.bump(leads_done=1)
                     job.save("running", "investigating")
-        why = ("target reached" if len(found) >= target else "budget used up" if job.budget_left <= 0 else "no leads left")
+        stopped = job.stop_requested()
+        why = ("stopped by a person" if stopped else "target reached" if len(found) >= target
+               else "budget used up" if job.budget_left <= 0 else "no leads left")
         job.event(f"Stopped looking: {why}. Writing up {len(results)} leads.")
         job.save("running", "concluding")
-        _conclude(job, results)
+        job.bump(**_conclude(job.dataset, job.run_id, job.job_id, results))
         job.event("Done. Review the suggested accusations.")
-        job.save("done", "done")
+        job.save("stopped" if stopped else "done", "done")
     except Exception as e:  # noqa: BLE001
         job.event(f"Stopped: {e}")
         job.save("failed", "failed", traceback.format_exc()[-2000:])
@@ -255,9 +286,7 @@ def _run(job: Job) -> None:
 
 def start(dataset: str, run_id: str, target: int = 6, budget: int = 30, max_leads: int = 60) -> dict:
     ensure(dataset)
-    running = query_dicts(dataset, """SELECT job_id FROM run_jobs FINAL WHERE run_id = {r:String} AND status = 'running'
-                                      AND updated_at > now() - INTERVAL 10 MINUTE""", {"r": run_id})
-    if running:
+    if status(dataset, run_id).get("status") == "running":
         return status(dataset, run_id)
     job = Job(dataset, run_id, {"target": target, "budget": budget, "max_leads": max_leads, "per_lead": PER_LEAD,
                                 "workers": WORKERS})
@@ -273,9 +302,30 @@ def status(dataset: str, run_id: str) -> dict:
         return {"status": "none"}
     j = rows[0]
     j["params"], j["progress"] = json.loads(j["params"]), json.loads(j["progress"])
-    if j["status"] == "running" and (_now() - j["updated_at"].replace(tzinfo=UTC)).total_seconds() > 600:
-        j["status"] = "stalled"  # the instance running it was restarted
+    if j["status"] == "running" and (_now() - j["updated_at"].replace(tzinfo=UTC)).total_seconds() > ALIVE_SECONDS:
+        j["status"] = "stalled"  # the server running it was restarted (e.g. by a deploy)
     return j
+
+
+def stop(dataset: str, run_id: str) -> dict:
+    """Ask the running investigation to stop: no new leads or requests; it writes up what it has.
+    A job whose server is gone (stalled) is written up here and now from its saved lead results."""
+    j = status(dataset, run_id)
+    if j.get("status") not in ("running", "stalled"):
+        return j
+    client(dataset).insert("run_job_stops", [[run_id, j["job_id"], _now()]], column_names=["run_id", "job_id", "at"])
+    if j["status"] == "stalled":
+        results = _saved_results(dataset, j["job_id"])
+        counts = _conclude(dataset, run_id, j["job_id"], results)
+        p = j["progress"]
+        p.update(counts)
+        p["events"] = [*p.get("events", []), {"at": _now().strftime("%H:%M:%S"),
+                                               "text": f"Stopped after a server restart; wrote up {len(results)} saved leads."}][-80:]
+        client(dataset).insert("run_jobs", [[run_id, j["job_id"], "stopped", "done", json.dumps(j["params"]), json.dumps(p),
+                                             j["started_at"], _now(), ""]],
+                               column_names=["run_id", "job_id", "status", "phase", "params", "progress", "started_at",
+                                             "updated_at", "error"])
+    return status(dataset, run_id)
 
 
 def cases(dataset: str, run_id: str) -> list[dict]:
