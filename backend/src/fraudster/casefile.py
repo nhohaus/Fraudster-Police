@@ -64,6 +64,9 @@ def case(dataset: str, run_id: str, case_id: str) -> dict:
                e.preparer AS preparer, e.approver AS approver
         FROM entries e WHERE e.entry_number IN {t:Array(String)}""", {"t": txs or [""]})}
     links = hard_links._stored(dataset, txs) if txs else {}
+    # Links stored by an older parser version are not returned by _stored: recompute them (free, from held documents).
+    for tx in [t for t in txs[:30] if t in held and t not in links]:
+        links[tx] = hard_links.extract(dataset, tx)
     client = PbcClient(dataset)
     cited_docs = set(a.get("document_ids", []))
     trail, documents = [], {}

@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { post } from './api'
+import { useEffect, useState } from 'react'
+import { get, post } from './api'
 import type { Gate } from './caseInsights'
 
 type Criterion = { met: boolean; evidence: string; document_ids: string[] }
@@ -19,6 +19,25 @@ export default function AccuseDialog({ a, runId, onClose, onSent, verdict = 'sug
   const override = verdict !== 'suggested' || (gate ? !gate.passed : false)
   const [why, setWhy] = useState('')
   const overrideOk = !override || why.trim().length >= 30
+  // Four eyes (Final): a second, named teammate signs off the draft before it can be sent.
+  type Signoff = { by: string; reason: string; at: string }
+  const [four, setFour] = useState<{ signoff: Signoff | null; required: boolean; freeze_at: string } | null>(null)
+  const [sentBy, setSentBy] = useState('')
+  const [soName, setSoName] = useState('')
+  const [soNote, setSoNote] = useState('')
+  useEffect(() => {
+    get<{ signoff: Signoff | null; required: boolean; freeze_at: string }>(`/api/runs/${runId}/signoff/${encodeURIComponent(a.responsible_person_id)}`)
+      .then(setFour).catch(() => setFour({ signoff: null, required: false, freeze_at: '' }))
+  }, [runId, a.responsible_person_id])
+  const sameName = (x = '', y = '') => x.trim().toLowerCase() === y.trim().toLowerCase()
+  const fourOk = !four?.required || (!!four.signoff && sentBy.trim().length >= 2 && !sameName(four.signoff.by, sentBy))
+  async function signoff() {
+    setErr('')
+    try {
+      const so = await post<Signoff>(`/api/runs/${runId}/signoff`, { person_id: a.responsible_person_id, by: soName, note: soNote })
+      setFour(f => f && { ...f, signoff: so })
+    } catch (e) { setErr(String(e)) }
+  }
   const [reasoning, setReasoning] = useState(a.reasoning || '')
   const [txs, setTxs] = useState((a.transaction_ids || []).join('\n'))
   const [docs, setDocs] = useState((a.document_ids || []).join('\n'))
@@ -27,7 +46,7 @@ export default function AccuseDialog({ a, runId, onClose, onSent, verdict = 'sug
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ correct: boolean | null; name: string } | null>(null)
   const [err, setErr] = useState('')
-  const body = () => ({ person_id: a.responsible_person_id, transaction_ids: txs.split(/\s+/).filter(Boolean), document_ids: docs.split(/\s+/).filter(Boolean), reasoning })
+  const body = () => ({ person_id: a.responsible_person_id, transaction_ids: txs.split(/\s+/).filter(Boolean), document_ids: docs.split(/\s+/).filter(Boolean), reasoning, sent_by: sentBy })
 
   async function check() {
     setErr(''); setChecked('')
@@ -75,10 +94,28 @@ export default function AccuseDialog({ a, runId, onClose, onSent, verdict = 'sug
               </div>
               {checked && <div className="notice ok">{checked}</div>}
               {err && <div className="notice">{err}</div>}
+              {four?.required && (
+                <div className="card fourEyes">
+                  <b>Four eyes: a second teammate must sign off</b>
+                  {four.freeze_at && <p className="tl-small">Accusations freeze at <b>{four.freeze_at}</b>. Leave time for the sign-off.</p>}
+                  {!four.freeze_at && <p className="tl-small muted">Check the freeze time the organisers announced: nothing can be sent or withdrawn after it.</p>}
+                  {four.signoff ? <p className="tl-small oktext">✓ Signed off by <b>{four.signoff.by}</b> at {String(four.signoff.at).slice(0, 16)}{four.signoff.reason ? `: “${four.signoff.reason}”` : ''}</p> : <>
+                    <p className="tl-small">Hand the screen to a teammate. They read the case and the draft, then sign with their own name.</p>
+                    <div className="field-row">
+                      <label className="field">Reviewer’s name<input className="search" value={soName} onChange={e => setSoName(e.target.value)} /></label>
+                      <label className="field">Note (optional)<input className="search" value={soNote} onChange={e => setSoNote(e.target.value)} /></label>
+                    </div>
+                    <button className="btn" disabled={soName.trim().length < 2} onClick={signoff}>Record sign-off</button>
+                  </>}
+                  <label className="field">Your name (the person sending)<input className="search" value={sentBy} onChange={e => setSentBy(e.target.value)} /></label>
+                  {four.signoff && sameName(four.signoff.by, sentBy) && <p className="tl-small flagtext">The sender and the reviewer must be different people.</p>}
+                </div>
+              )}
+              {!four?.required && <label className="field">Your name (recorded with the accusation)<input className="search" value={sentBy} onChange={e => setSentBy(e.target.value)} /></label>}
               <label className="confirm"><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> I reviewed the person, entries, documents and reasoning.</label>
               <div className="tl-buttons">
                 <button className="btn" onClick={check}>Check</button>
-                <button className="btn primary" disabled={!reviewed || busy || reasoning.trim().length < 50 || !overrideOk} onClick={send}>{busy ? 'Sending…' : override ? 'Send anyway' : 'Send accusation'}</button>
+                <button className="btn primary" disabled={!reviewed || busy || reasoning.trim().length < 50 || !overrideOk || !fourOk} onClick={send}>{busy ? 'Sending…' : override ? 'Send anyway' : 'Send accusation'}</button>
               </div>
             </>
           )}
