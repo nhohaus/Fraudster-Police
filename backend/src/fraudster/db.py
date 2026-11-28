@@ -23,6 +23,7 @@ def client(dataset: str | None = None) -> Client:
         "username": u.username or s.clickhouse_user,
         "password": u.password or s.clickhouse_password,
         "secure": u.scheme == "https",
+        "send_receive_timeout": 600,
     }
     if dataset:
         admin = clickhouse_connect.get_client(**kwargs)

@@ -56,8 +56,11 @@ def load_ledger(dataset: str, path: Path) -> int:
     ch.command("DROP TABLE IF EXISTS ledger_stage")
     cols = ", ".join(f"`{c}` String" for c in LEDGER_COLUMNS)
     ch.command(f"CREATE TABLE ledger_stage ({cols}) ENGINE = Memory")
-    with open(path, "rb") as f:
-        ch.raw_insert("ledger_stage", insert_block=f, fmt="CSVWithNames")
+    gz = path.parent / "raw" / "ledger.csv.gz"
+    if gz.exists():  # ~10x smaller upload; matters for ClickHouse Cloud
+        ch.raw_insert("ledger_stage", insert_block=gz.read_bytes(), fmt="CSVWithNames", compression="gzip")
+    else:
+        ch.raw_insert("ledger_stage", insert_block=path.read_bytes(), fmt="CSVWithNames")
     ch.command("DROP TABLE IF EXISTS ledger")
     ch.command(LEDGER_DDL)
     ch.command("""
