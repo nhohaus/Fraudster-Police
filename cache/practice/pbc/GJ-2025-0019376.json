@@ -1,0 +1,180 @@
+{
+ "transaction_id": "GJ-2025-0019376",
+ "status": "ready",
+ "documents": [
+  {
+   "bytes": null,
+   "content_type": "application/pdf",
+   "document_id": "doc-bcae0e709a3d2b0fc16a",
+   "download_path": "/api/practice/documents/doc-bcae0e709a3d2b0fc16a",
+   "filename": "payslip-19376.pdf",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-1e8e20d39f941b3e5db8",
+   "download_path": "/api/practice/documents/doc-1e8e20d39f941b3e5db8",
+   "filename": "payee_setup-ACCT-984181861389.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-2abe428200e34cec8e05",
+   "download_path": "/api/practice/documents/doc-2abe428200e34cec8e05",
+   "filename": "account_holder-ACCT-984181861389.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-71315da47808034f21e0",
+   "download_path": "/api/practice/documents/doc-71315da47808034f21e0",
+   "filename": "personnel_file-p-00305.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/csv",
+   "document_id": "doc-cbe9e7833edb848d3180",
+   "download_path": "/api/practice/documents/doc-cbe9e7833edb848d3180",
+   "filename": "bank_change_history-p-00305.csv",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/csv",
+   "document_id": "doc-6103a785a61d7b8927b7",
+   "download_path": "/api/practice/documents/doc-6103a785a61d7b8927b7",
+   "filename": "timesheet-p-00305.csv",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/csv",
+   "document_id": "doc-4853daca2fafc204472e",
+   "download_path": "/api/practice/documents/doc-4853daca2fafc204472e",
+   "filename": "bank_statement-2025-01-01..2026-01-31_ledger_CASH_002_entry_19376.csv",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/html",
+   "document_id": "doc-932fbd3f7a5d2bcb8cb5",
+   "download_path": "/api/practice/documents/doc-932fbd3f7a5d2bcb8cb5",
+   "filename": "entry_correspondence-19376.html",
+   "sha256": null
+  },
+  {
+   "bytes": null,
+   "content_type": "text/csv",
+   "document_id": "doc-9e98c7f7de5c7f1d81c6",
+   "download_path": "/api/practice/documents/doc-9e98c7f7de5c7f1d81c6",
+   "filename": "entry_change_history-19376.csv",
+   "sha256": null
+  }
+ ],
+ "unavailable": [],
+ "raw": {
+  "dataset": "practice",
+  "dataset_version": "world-186ed3502dd6",
+  "documents": [
+   {
+    "bytes": null,
+    "content_type": "application/pdf",
+    "document_id": "doc-bcae0e709a3d2b0fc16a",
+    "download_path": "/api/practice/documents/doc-bcae0e709a3d2b0fc16a",
+    "filename": "payslip-19376.pdf",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-1e8e20d39f941b3e5db8",
+    "download_path": "/api/practice/documents/doc-1e8e20d39f941b3e5db8",
+    "filename": "payee_setup-ACCT-984181861389.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-2abe428200e34cec8e05",
+    "download_path": "/api/practice/documents/doc-2abe428200e34cec8e05",
+    "filename": "account_holder-ACCT-984181861389.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-71315da47808034f21e0",
+    "download_path": "/api/practice/documents/doc-71315da47808034f21e0",
+    "filename": "personnel_file-p-00305.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/csv",
+    "document_id": "doc-cbe9e7833edb848d3180",
+    "download_path": "/api/practice/documents/doc-cbe9e7833edb848d3180",
+    "filename": "bank_change_history-p-00305.csv",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/csv",
+    "document_id": "doc-6103a785a61d7b8927b7",
+    "download_path": "/api/practice/documents/doc-6103a785a61d7b8927b7",
+    "filename": "timesheet-p-00305.csv",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/csv",
+    "document_id": "doc-4853daca2fafc204472e",
+    "download_path": "/api/practice/documents/doc-4853daca2fafc204472e",
+    "filename": "bank_statement-2025-01-01..2026-01-31_ledger_CASH_002_entry_19376.csv",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/html",
+    "document_id": "doc-932fbd3f7a5d2bcb8cb5",
+    "download_path": "/api/practice/documents/doc-932fbd3f7a5d2bcb8cb5",
+    "filename": "entry_correspondence-19376.html",
+    "sha256": null
+   },
+   {
+    "bytes": null,
+    "content_type": "text/csv",
+    "document_id": "doc-9e98c7f7de5c7f1d81c6",
+    "download_path": "/api/practice/documents/doc-9e98c7f7de5c7f1d81c6",
+    "filename": "entry_change_history-19376.csv",
+    "sha256": null
+   }
+  ],
+  "metered": {
+   "question_documents": 0,
+   "transaction_units": 1
+  },
+  "request_id": "625b2a0f-c712-4f07-baba-ee247e25f75b",
+  "resolved_scope": {
+   "sources": [],
+   "transaction_ids": [
+    "GJ-2025-0019376"
+   ]
+  },
+  "status": "ready",
+  "unavailable": [],
+  "usage": {
+   "bytes_downloaded": 15425190,
+   "metered_units": 253,
+   "question_documents": 0,
+   "requests": 249,
+   "source_requests": 0,
+   "transaction_units": 253,
+   "unique_transaction_ids": 241
+  }
+ },
+ "fetched_at": 1795888646.8218765
+}
