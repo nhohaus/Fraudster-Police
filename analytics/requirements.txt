@@ -1,0 +1,6 @@
+duckdb>=1.1
+pandas
+requests
+pdfplumber
+beautifulsoup4
+pytest
