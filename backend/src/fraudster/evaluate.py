@@ -49,7 +49,7 @@ def run_scorecard(dataset: str, run_id: str) -> dict:
     culprits = {k["person_id"]: k["name"] for k in known["culprits"]}
     innocents = {k["person_id"]: k["name"] for k in known["not_culprits"]}
     cases = query_dicts(dataset, """SELECT verdict, person_id, person_name, confidence FROM run_cases FINAL
-        WHERE run_id = {r:String} AND job_id = (SELECT argMax(job_id, started_at) FROM run_jobs FINAL WHERE run_id = {r:String})""",
+        WHERE run_id = {r:String}""",
                         {"r": run_id})
     units = query_dicts(dataset, "SELECT uniqExact(transaction_id) AS n FROM run_requests WHERE run_id = {r:String}", {"r": run_id})[0]["n"]
     by = {"suggested": [], "review": [], "dismissed": []}

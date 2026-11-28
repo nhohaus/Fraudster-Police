@@ -401,12 +401,12 @@ def stop(dataset: str, run_id: str) -> dict:
 
 def cases(dataset: str, run_id: str) -> list[dict]:
     ensure(dataset)
-    job = status(dataset, run_id)
+    # Every finding of the run, across stops and restarts (a restart is a new job); the newest version of a case wins.
     rows = query_dicts(dataset, """SELECT case_id, lead_type, lead_id, lead_name, verdict, person_id, person_name, confidence,
-                                          reason, assessment, entries
-                                   FROM run_cases FINAL WHERE run_id = {r:String} AND job_id = {j:String}
+                                          reason, assessment, entries, job_id
+                                   FROM run_cases FINAL WHERE run_id = {r:String}
                                    ORDER BY verdict = 'suggested' DESC, verdict = 'review' DESC, confidence DESC""",
-                       {"r": run_id, "j": job.get("job_id", "")})
+                       {"r": run_id})
     titles = {p["person_id"]: p["title"] for p in query_dicts(dataset, "SELECT person_id, title FROM people")}
     accused = {a["person_id"]: a["correct"] for a in query_dicts(
         dataset, "SELECT person_id, argMax(correct, at) AS correct FROM run_accusations GROUP BY person_id")}
