@@ -44,6 +44,8 @@ def ensure(dataset: str) -> None:
 
 
 def _root(dataset: str) -> Path:
+    from .download import ensure_records
+    ensure_records(dataset, wait=60)  # trials and evidence need the policies and registers: fetch them if missing
     return settings().data_dir / dataset / "records"
 
 

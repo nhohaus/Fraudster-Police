@@ -139,9 +139,10 @@ class Job:
 
 # ---------- phases ----------
 def accused_people(dataset: str) -> dict[str, int | None]:
-    """People the team already accused (any run) -> latest result (1 correct, 0 wrong, None pending)."""
+    """People the team already accused (any run, withdrawn ones excluded) -> latest result (1 correct, 0 wrong, None pending)."""
+    runs.ensure(dataset)
     return {r["person_id"]: r["correct"] for r in query_dicts(
-        dataset, "SELECT person_id, argMax(correct, at) AS correct FROM run_accusations WHERE person_id != '' GROUP BY person_id")}
+        dataset, f"SELECT person_id, argMax(correct, at) AS correct FROM run_accusations WHERE person_id != '' AND {runs.NOT_WITHDRAWN} GROUP BY person_id")}
 
 
 def _examined_leads(dataset: str, job_id: str) -> set[tuple[str, str]]:
@@ -743,7 +744,7 @@ def cases(dataset: str, run_id: str) -> list[dict]:
                        {"r": run_id})
     titles = {p["person_id"]: p["title"] for p in query_dicts(dataset, "SELECT person_id, title FROM people")}
     accused = {a["person_id"]: a["correct"] for a in query_dicts(
-        dataset, "SELECT person_id, argMax(correct, at) AS correct FROM run_accusations GROUP BY person_id")}
+        dataset, f"SELECT person_id, argMax(correct, at) AS correct FROM run_accusations WHERE {runs.NOT_WITHDRAWN} GROUP BY person_id")}
     for r in rows:
         r["assessment"] = json.loads(r["assessment"])
         r["title"] = titles.get(r["person_id"], "")

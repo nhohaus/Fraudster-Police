@@ -36,9 +36,15 @@ DDL = [
         run_id String, accusation_id String, person_id String, name String, transaction_ids Array(String),
         document_ids Array(String), reasoning String, correct Nullable(UInt8), at DateTime64(3)
     ) ENGINE = MergeTree ORDER BY (run_id, at)""",
+    # sent / signoff / override / withdrawn, by a named person (see review.py)
+    """CREATE TABLE IF NOT EXISTS accusation_events (
+        key String, event LowCardinality(String), by String, reason String, at DateTime64(3)
+    ) ENGINE = MergeTree ORDER BY (key, at)""",
 ]
 
 BASELINE_ID = "baseline"
+# Accusations that were not withdrawn (a withdrawal is an event in accusation_events, the row stays).
+NOT_WITHDRAWN = "accusation_id NOT IN (SELECT key FROM accusation_events WHERE event = 'withdrawn')"
 _ready: set[str] = set()
 
 
@@ -137,7 +143,7 @@ def list_runs(dataset: str, include_archived: bool = False, run_id: str | None =
                    GROUP BY run_id) q ON q.run_id = r.run_id
         LEFT JOIN (SELECT run_id, uniqExact(person_id) AS n_accused, uniqExactIf(person_id, correct = 1) AS n_correct,
                           uniqExactIf(person_id, correct = 0) AS n_wrong
-                   FROM run_accusations GROUP BY run_id) a ON a.run_id = r.run_id
+                   FROM run_accusations WHERE {NOT_WITHDRAWN} GROUP BY run_id) a ON a.run_id = r.run_id
         WHERE ({inc:UInt8} = 1 OR r.archived = 0) AND ({rid:String} = '' OR r.run_id = {rid:String})
         ORDER BY r.run_id = 'baseline', r.created_at DESC
     """, {"inc": int(include_archived), "rid": run_id or ""})
