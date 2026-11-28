@@ -21,7 +21,7 @@ def leads(kind: str = "person", dataset: str | None = None, limit: int = Query(5
     if kind == "person":
         return query_dicts(d, """
             SELECT person_id AS id, name, title, department, round(score, 1) AS score, round(raw_score, 1) AS raw_score,
-                   is_processor, rules, roles, flagged_entries
+                   is_processor, rules, roles, flagged_entries, toBool(control_breach_only) AS control_breach_only
             FROM person_scores ORDER BY score DESC, name LIMIT {limit:UInt32}
         """, {"limit": limit})
     if kind == "counterparty":
@@ -30,6 +30,18 @@ def leads(kind: str = "person", dataset: str | None = None, limit: int = Query(5
             FROM counterparty_scores ORDER BY score DESC, name LIMIT {limit:UInt32}
         """, {"limit": limit})
     raise HTTPException(400, "kind must be person or counterparty")
+
+
+@router.get("/hypotheses")
+def hypotheses(dataset: str | None = None, include_control: bool = False, limit: int = Query(50, ge=1, le=500)):
+    """Scheme x target with the single best entry to request (at most 2 units per hypothesis).
+    Control-breach-only hypotheses (no money link) are left out unless asked for."""
+    return query_dicts(_ds(dataset), """
+        SELECT acfe_branch, target_type, target_id, target_name, round(score, 1) AS score, rules, n_entries,
+               best_entry, control_breach_only, rank_in_branch
+        FROM hypotheses WHERE {inc:Bool} OR NOT control_breach_only
+        ORDER BY control_breach_only, score DESC, target_id LIMIT {limit:UInt32}
+    """, {"inc": include_control, "limit": limit})
 
 
 @router.get("/rules")

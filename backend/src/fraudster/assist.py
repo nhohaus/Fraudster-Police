@@ -3,8 +3,9 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from . import accusations, autorun, evidence, investigator
+from . import accusations, autorun, evidence, hard_links, investigator
 from .config import settings
+from .pbc_client import valid_tx
 
 router = APIRouter(prefix="/api")
 
@@ -70,6 +71,16 @@ def facts(transaction_id: str, dataset: str | None = None):
     if f is None:
         raise HTTPException(404, "no documents held for this entry")
     return f
+
+
+@router.get("/hard-links/{transaction_id}")
+def entry_hard_links(transaction_id: str, dataset: str | None = None):
+    """Rule-based hard links + staff warnings in the documents we hold for one entry (free, no AI)."""
+    try:
+        tx = valid_tx(transaction_id)
+    except ValueError as e:
+        raise HTTPException(400, "not a ledger entry number") from e
+    return hard_links.extract(_ds(dataset), tx)
 
 
 class AccuseBody(BaseModel):

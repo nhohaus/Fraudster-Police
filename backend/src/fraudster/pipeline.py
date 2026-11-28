@@ -45,7 +45,8 @@ def run(dataset: str, only: str | None = None, quiet: bool = False) -> dict[str,
         if not quiet:
             print(f"{f.name} done ({time.time() - t0:.1f}s)")
     built = {r[0] for r in ch.query("SELECT name FROM system.tables WHERE database = currentDatabase()").result_rows}
-    wanted = ("signals_rules", "signals", "entry_scores", "person_scores", "counterparty_scores", "pbc_candidates")
+    wanted = ("signals_rules", "signals", "entry_scores", "person_scores", "counterparty_scores", "pbc_candidates",
+              "hypotheses")
     return {t: ch.query(f"SELECT count() FROM {t}").result_rows[0][0] for t in wanted if t in built}
 
 

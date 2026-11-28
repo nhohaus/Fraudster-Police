@@ -100,11 +100,12 @@ class Job:
 # ---------- phases ----------
 def _plan(job: Job) -> list[dict]:
     """Hypotheses: interleave the strongest counterparty and person leads (billing schemes hide behind suppliers;
-    processors are skipped as leads because they collect signals by volume)."""
+    processors are skipped as leads because they collect signals by volume, and so are people whose only ledger
+    signals are control breaches with no money link: never accused on that alone, so not worth units)."""
     n = int(job.params["max_leads"])
     people = query_dicts(job.dataset, """
         SELECT 'person' AS lead_type, person_id AS lead_id, name AS lead_name, score FROM person_scores
-        WHERE NOT is_processor ORDER BY score DESC LIMIT {n:UInt32}""", {"n": n})
+        WHERE NOT is_processor AND NOT control_breach_only ORDER BY score DESC LIMIT {n:UInt32}""", {"n": n})
     cps = query_dicts(job.dataset, """
         SELECT 'counterparty' AS lead_type, counterparty AS lead_id, counterparty AS lead_name, score FROM counterparty_scores
         ORDER BY score DESC LIMIT {n:UInt32}""", {"n": n})

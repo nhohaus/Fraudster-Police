@@ -16,6 +16,10 @@ known fraud patterns, and ranks who to look at first.
 **A high score means "look here first", never "guilty".** The person who typed an entry is often just doing their
 job. The real culprit usually only shows up in the documents (who asked for it, who owns the supplier, and so on).
 
+The AI investigator follows what practice taught us: it only recommends accusing someone when a document ties the
+money to them (their account, their address or family, a supplier they own, a record or bank change they made).
+People who only approved or broke a control, with no money link, are held back.
+
 ## How to investigate a lead
 
 1. **Investigate** tab: pick a person (or a company / payee) from the list on the left.

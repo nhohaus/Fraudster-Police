@@ -21,7 +21,7 @@ from typing import Literal
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from . import evidence, runs
+from . import evidence, hard_links, runs
 from .config import settings
 from .db import client, query_dicts
 from .llm import gemini
@@ -34,6 +34,7 @@ DDL = """CREATE TABLE IF NOT EXISTS run_steps (
 
 DEFAULT_BUDGET = 30
 LEADS_SHOWN = 15
+HYPOTHESES_SHOWN = 15
 
 
 # ---------- model I/O schemas ----------
@@ -80,13 +81,33 @@ Leads come from rules over the free ledger; a score means "look here first", nev
 ledger line is often a clerk doing their job: the responsible person usually only appears in the documents
 (who requested, received, created a record, changed bank details, owns the supplier). Supplier and payee
 leads matter as much as people: billing schemes surface on the counterparty.
+Method:
+- Think in hypotheses (scheme x target), listed under "hypotheses" with the best entry to request first.
+  Spend at most 2 units per hypothesis, then assess it or move on.
+- One entry returns the documents of everyone involved (employee file, supplier registry, account holder,
+  change history, correspondence), so pick the one telling entry; never scan many entries of one lead.
+- Approvers and processors (accounts payable, general ledger, payroll, stores, treasury, managers who approve
+  in volume) are bystanders until a document says otherwise. A lead marked control_breach_only broke a
+  control (self-approval, over-limit or undelegated approval) with no money link: low priority.
+- Decoy check: the most extreme or most obvious case of a pattern is often planted (for example many claims
+  just under a limit where the policy needs no receipt, or an interest that was declared). One unit at most
+  to check it; never pursue it on ledger signals alone.
+- Hard links and staff warnings in documents_held (stores saw no delivery, receipt differs from the claim,
+  "the amounts are as submitted") mark real cases: follow them before opening new leads.
 Prefer assessing a lead once its documents are in. Never request an entry already held."""
 
 SYSTEM_ASSESS = """You are a forensic auditor deciding whether the documents prove who is responsible.
-Accuse only when at least two of knowledge, benefit and concealment are met, each backed by a document id
-from the list provided. Name the responsible person, which may differ from the lead (a supplier lead points to
-the employee behind it). Explain why the clerk or approver on the ledger line is not to blame when that holds.
-Never invent names, ids or documents."""
+Hard link or no accusation: recommend accuse only when a document ties the money to the person, namely an
+account in their name, at their address or held by their household; a registry owner or officer who is the
+person or their household; a record or bank-detail change created by the person; or a claim that exceeds its
+receipts. Each entry's hard_links lists such ties found by a rule-based parser (strength hard = decisive tie,
+soft = context such as staff warnings); you may also find them in the documents yourself. On top of the hard
+link you need a second attribution point (knowledge, benefit or concealment), each backed by a document id
+from the list provided. A control breach (self-approval, override, approval over a limit) without a money
+link is never enough. Approvers and processors are bystanders unless a document shows them creating or
+changing the record or tied to the account. Name the responsible person, which may differ from the lead (a
+supplier lead points to the employee behind it). Explain why the clerk or approver on the ledger line is not
+to blame when that holds. Never invent names, ids or documents."""
 
 
 # ---------- storage ----------
@@ -134,10 +155,11 @@ def _budget(dataset: str, run_id: str) -> tuple[int, int]:
 
 def _leads(dataset: str) -> list[dict]:
     leads = query_dicts(dataset, f"""
-        SELECT 'person' AS lead_type, person_id AS lead_id, name, title AS what, round(score) AS score, rules
+        SELECT 'person' AS lead_type, person_id AS lead_id, name, title AS what, round(score) AS score, rules,
+               toBool(control_breach_only) AS control_breach_only
         FROM (SELECT * FROM person_scores ORDER BY score DESC LIMIT {LEADS_SHOWN})
         UNION ALL
-        SELECT 'counterparty', counterparty, counterparty, kind, round(score), rules
+        SELECT 'counterparty', counterparty, counterparty, kind, round(score), rules, false
         FROM (SELECT * FROM counterparty_scores ORDER BY score DESC LIMIT {LEADS_SHOWN})
     """)
     titles = {r["rule"]: r["title"] for r in query_dicts(dataset, "SELECT rule, title FROM rule_catalog")}
@@ -149,16 +171,44 @@ def _leads(dataset: str) -> list[dict]:
     for lead in leads:
         lead["reasons"] = [titles.get(r, r) for r in lead.pop("rules")][:6]
         lead["picks"] = by_lead.get((lead["lead_type"], lead["lead_id"]), [])
+        if not lead["control_breach_only"]:
+            lead.pop("control_breach_only")
     return leads
+
+
+def _hypotheses(dataset: str) -> list[dict]:
+    """Scheme x target, best first; control-breach-only ones last (and only a few of them)."""
+    try:
+        rows = query_dicts(dataset, f"""
+            SELECT acfe_branch AS scheme, target_type, target_id, target_name, round(score) AS score, rules,
+                   n_entries, best_entry, control_breach_only
+            FROM hypotheses WHERE best_entry != ''
+            ORDER BY control_breach_only, score DESC LIMIT {HYPOTHESES_SHOWN}""")
+    except Exception:  # noqa: BLE001 - pipeline not re-run yet
+        return []
+    for r in rows:
+        if not r["control_breach_only"]:
+            r.pop("control_breach_only")
+    return rows
 
 
 def _held_facts(dataset: str, run_id: str) -> dict[str, dict]:
     out = {}
     for tx in sorted(runs.requested(dataset, run_id)):
-        f = evidence.extract(dataset, tx)
+        try:
+            f = evidence.extract(dataset, tx)
+        except Exception as e:  # noqa: BLE001 - AI reading failed: the free rule-based links still count
+            links = hard_links.extract(dataset, tx)
+            f = {"summary": f"AI reading failed ({e}); rule-based hard links only", "facts": [], "people": [],
+                 "hard_links": links, "documents": []} if links else None
         if f:
             out[tx] = f
     return out
+
+
+def _link_lines(f: dict) -> list[str]:
+    return [f"{x['strength']}: {x['link_type']} {x['person_hint']}: {x['detail']}".replace("  ", " ")
+            for x in f.get("hard_links", [])][:10]
 
 
 def _context(dataset: str, run_id: str) -> dict:
@@ -171,8 +221,10 @@ def _context(dataset: str, run_id: str) -> dict:
     return {
         "budget": {"used": used, "limit": budget, "left": max(0, budget - used)},
         "leads": _leads(dataset),
+        "hypotheses": _hypotheses(dataset),
         "documents_held": {tx: {"summary": f.get("summary"), "red_flags": [x["statement"] for x in f.get("facts", []) if x.get("red_flag")][:6],
-                                "people": [f"{p['name']}: {p['involvement']}" for p in f.get("people", [])][:6]}
+                                "people": [f"{p['name']}: {p['involvement']}" for p in f.get("people", [])][:6],
+                                "hard_links": _link_lines(f)}
                            for tx, f in held.items()},
         "steps_so_far": history,
         "accused_in_this_run": accused,
@@ -201,6 +253,7 @@ def propose(dataset: str, run_id: str) -> dict:
     held = runs.requested(dataset, run_id)
     if step.get("action") == "request":
         allowed = {p["entry"] for lead in ctx["leads"] for p in lead["picks"]} | {
+            h["best_entry"] for h in ctx["hypotheses"]} | {
             r["entry_number"] for r in query_dicts(dataset, "SELECT DISTINCT entry_number FROM signals WHERE entry_number != ''")}
         ids = [t for t in step.get("transaction_ids", []) if t in allowed and t not in held][:3]
         ids = ids[: max(0, ctx["budget"]["left"])]
@@ -239,8 +292,30 @@ def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: s
                         {"n": name, "p": a.get("responsible_person_id", "")}) if name else []
     if match:
         a["responsible_person_id"], a["employee_no"], a["title"] = match[0]["person_id"], match[0]["employee_no"], match[0]["title"]
+    _hard_link_check(dataset, a, related)
     a["summary"] = (f"{name or 'Nobody'} · {a.get('recommendation')} · confidence {a.get('confidence', 0):.0%}")
     return a
+
+
+def _hard_link_check(dataset: str, a: dict, related: dict[str, dict]) -> None:
+    """Hard link or no accusation: list the rule-based hard links naming the person; without any, warn, and
+    hold back an accusation of someone whose only ledger signals are control breaches."""
+    pid, name = a.get("responsible_person_id") or "", (a.get("responsible_name") or "").strip()
+    if not name and not pid:
+        return
+    mine = [x for f in related.values() for x in f.get("hard_links", [])
+            if x.get("strength") == "hard" and ((pid and pid in x.get("person_hint", "")) or (name and name in x.get("person_hint", "")))]
+    a["hard_links"] = mine
+    if mine or a.get("recommendation") != "accuse":
+        return
+    rows = query_dicts(dataset, "SELECT control_breach_only FROM person_scores WHERE person_id = {p:String}", {"p": pid}) if pid else []
+    if rows and rows[0]["control_breach_only"]:
+        a["recommendation"] = "request_more"
+        a["hard_link_warning"] = ("Held back: no document ties money to this person and their only ledger signals are "
+                                  "control breaches (self-approval, over-limit or undelegated approval).")
+    else:
+        a["hard_link_warning"] = ("No rule-based hard link names this person. Check that a document ties the money "
+                                  "to them (account, address, household, registry, record or bank change) before sending.")
 
 
 def approve(dataset: str, run_id: str, step_id: str) -> dict:

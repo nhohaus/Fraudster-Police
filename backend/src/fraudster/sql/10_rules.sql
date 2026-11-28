@@ -175,6 +175,21 @@ FROM payroll p
 JOIN (SELECT employee_no, min(period) AS first_period, count() AS n FROM payroll GROUP BY employee_no) f USING employee_no
 WHERE f.first_period > (SELECT min(period) FROM payroll) AND p.period = f.first_period;
 
+-- R10g pay far above the job title's median (> 1.4x, titles with >= 3 people). Made-up employees are often
+-- set up with a generous salary; real senior hires usually get a different title.
+INSERT INTO signals_rules
+WITH g AS (
+    SELECT p.employee_no AS employee_no, any(p.employee_id) AS pid, any(pe.title) AS title,
+           median(p.amount) AS pay, min(p.period) AS first_period
+    FROM payroll p JOIN people pe ON pe.person_id = p.employee_id
+    WHERE p.pay_type = 'regular' GROUP BY p.employee_no),
+t AS (SELECT title, median(pay) AS med, count() AS n FROM g GROUP BY title)
+SELECT p.entry_number, 'R10g', '', g.pid,
+       concat('pay ', toString(round(g.pay)), ' vs ', g.title, ' median ', toString(round(t.med)),
+              ', first paid ', g.first_period)
+FROM payroll p JOIN g ON g.employee_no = p.employee_no JOIN t ON t.title = g.title
+WHERE p.pay_type = 'regular' AND t.n >= 3 AND g.pay > 1.4 * t.med;
+
 -- R11 supplier average invoice up every quarter (counterparty level).
 INSERT INTO signals_rules
 SELECT '', 'R11', supplier_name, '', concat('quarterly averages ', arrayStringConcat(arrayMap(x -> toString(round(x)), avgs), ' -> '))
@@ -203,6 +218,31 @@ INSERT INTO signals_rules
 SELECT s.entry_number, 'R12b', s.customer_name, '', concat('product sale ', s.document_number, ' never shipped')
 FROM sales_docs s LEFT JOIN (SELECT DISTINCT invoice_no FROM shipments) sh ON sh.invoice_no = s.document_number
 WHERE s.kind = 'invoice' AND s.is_product_sale AND sh.invoice_no = '';
+
+-- R12c a sales rep whose December customers got >= 3 credit notes after year end (bonus / target pressure:
+-- book in December, credit in January). Points at the rep, who benefits from the incentive plan; the
+-- incentive statement in the documents settles it. Credit notes do not always match one invoice, so we count
+-- credit notes per customer the rep invoiced in December. One row per rep: the largest such December sale is
+-- the entry to request (its documents include the incentive statement).
+INSERT INTO signals_rules
+WITH cn AS (
+    SELECT customer_name, count() AS n_cn, sum(amount) AS credited,
+           arrayStringConcat(groupArray(document_number), ' ') AS notes
+    FROM sales_docs WHERE kind = 'credit_note' AND posting_date >= '2026-01-01' GROUP BY customer_name),
+dec AS (
+    SELECT d.entry_number AS entry_number, d.customer_name AS customer_name, d.rep_employee_no AS rep,
+           d.document_number AS document_number, d.amount AS amount, c.n_cn AS n_cn, c.credited AS credited
+    FROM sales_docs d JOIN cn c ON c.customer_name = d.customer_name
+    WHERE d.kind = 'invoice' AND toYYYYMM(d.posting_date) = 202512 AND d.rep_employee_no != ''),
+reps AS (
+    SELECT rep, sum(n_cn) AS n, sum(credited) AS credited, count() AS n_sales
+    FROM (SELECT DISTINCT rep, customer_name, n_cn, credited FROM dec) GROUP BY rep HAVING n >= 3),
+top AS (SELECT rep, argMax(entry_number, amount) AS entry_number, argMax(customer_name, amount) AS customer_name,
+               argMax(document_number, amount) AS document_number, count() AS n_dec FROM dec GROUP BY rep)
+SELECT t.entry_number, 'R12c', t.customer_name, p.person_id,
+       concat(toString(r.n), ' credit notes after year end (', toString(round(r.credited)), ') for customers the rep sold to in ',
+              'December (', toString(t.n_dec), ' sales); largest ', t.document_number)
+FROM top t JOIN reps r ON r.rep = t.rep JOIN people p ON p.employee_no = t.rep;
 
 -- R13 customer receipt booked to an account other than receivables.
 INSERT INTO signals_rules

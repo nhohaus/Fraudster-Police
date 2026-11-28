@@ -29,9 +29,11 @@ INSERT INTO rule_catalog VALUES
 ('R10d', 15, 'entry',        'Payroll',             'On payroll without manager',                       'Senior role'),
 ('R10f', 10, 'entry',        'Payroll',             'Joined the payroll mid-year',                      'New hire'),
 ('R10e', 30, 'entry',        'Payroll',             'More than one final pay for the same person',      'Corrected final pay'),
+('R10g', 30, 'entry',        'Payroll',             'Pay far above the job title median',               'Senior hire, special skills'),
 ('R11',  15, 'counterparty', 'Billing',             'Supplier average invoice up every quarter',        'Inflation, volume'),
 ('R12',  30, 'entry',        'Financial statement', 'Year-end sale credited in Jan or unshipped',       'Genuine return'),
 ('R12b', 20, 'entry',        'Financial statement', 'Product sale without shipment',                    'Bill-and-hold contract'),
+('R12c', 20, 'entry',        'Financial statement', 'Sales rep: several December sales credited in January', 'Genuine returns after year end'),
 ('R13',  20, 'entry',        'Skimming',            'Receipt booked to odd account',                    'Supplier refund'),
 ('R14',  30, 'entry',        'Financial statement', 'Customer also paid by the company',                'Customer is supplier'),
 ('R15',  15, 'entry',        'Financial statement', 'Debits to fixed assets outside property purchase', 'Real capex'),
@@ -108,14 +110,25 @@ best AS (
     SELECT ps.person_id AS person_id, max(es.score * if(ps.role IN ('preparer', 'approver'), 0.5, 1)) AS best_entry,
            argMax(es.entry_number, es.score) AS best_entry_number,
            uniqExact(ps.entry_number) AS flagged_entries, groupUniqArray(ps.role) AS roles
-    FROM person_signals ps LEFT JOIN entry_scores es ON es.entry_number = ps.entry_number GROUP BY ps.person_id)
+    FROM person_signals ps LEFT JOIN entry_scores es ON es.entry_number = ps.entry_number GROUP BY ps.person_id),
+-- control_breach_only: the person broke a control (self-approval, over-limit or undelegated approval) but no
+-- rule ties money to them as claimant, payee, rep, owner or named beneficiary. Never accuse on that alone:
+-- approvers sign off thousands of entries and collect signals by volume.
+cb AS (
+    SELECT person_id,
+           countIf(rule IN ('R05a', 'R05b', 'R06', 'R09c')) > 0 AS has_control,
+           countIf(rule NOT IN ('R05a', 'R05b', 'R06', 'R09c') AND NOT startsWith(rule, 'A') AND weight > 0
+                   AND role NOT IN ('preparer', 'approver')) > 0 AS has_money_link
+    FROM person_signals GROUP BY person_id)
 SELECT pr.person_id AS person_id, p.name AS name, p.title AS title, p.department AS department,
        p.employee_no AS employee_no, p.is_processor AS is_processor,
        arraySort(pr.rules) AS rules, b.roles AS roles, b.flagged_entries AS flagged_entries,
        b.best_entry_number AS best_entry_number,
        pr.w + ifNull(b.best_entry, 0) AS raw_score,
-       (pr.w + ifNull(b.best_entry, 0)) * if(p.is_processor, 0.5, 1) AS score
+       (pr.w + ifNull(b.best_entry, 0)) * if(p.is_processor, 0.5, 1) AS score,
+       cb.has_control AND NOT cb.has_money_link AS control_breach_only
 FROM pr LEFT JOIN people p ON p.person_id = pr.person_id LEFT JOIN best b ON b.person_id = pr.person_id
+LEFT JOIN cb ON cb.person_id = pr.person_id
 WHERE pr.w > 0;
 
 -- Counterparty score = distinct rule weights on it + best entry score with it (billing schemes show up here).
@@ -161,3 +174,44 @@ SELECT lead_type, lead_id, lead_name, lead_score, entry_number, score AS entry_s
 FROM one_per_pattern
 ORDER BY lead_type, lead_id, pick
 LIMIT 3 BY lead_type, lead_id;
+
+-- Hypotheses: what we rank and spend units on is a scheme x target, not a person.
+--   target = the named person (claimant, payee, rep, owner, approver of a control breach), else the
+--   counterparty for billing / corruption / revenue schemes, else the rule itself (e.g. stock write-offs).
+-- best_entry = the single entry to request first (1 unit). Budget rule: at most 2 units per hypothesis.
+-- control_breach_only = a control was broken but no money link: check it, never accuse on it alone.
+CREATE OR REPLACE TABLE hypotheses ENGINE = MergeTree ORDER BY (acfe_branch, target_type, target_id) AS
+WITH s AS (
+    SELECT acfe_branch, rule, weight, entry_number,
+           multiIf(person_id != '', 'person',
+                   cp != '' AND acfe_branch IN ('Billing', 'Corruption', 'Financial statement', 'Skimming'), 'counterparty',
+                   'pattern') AS target_type,
+           multiIf(person_id != '', person_id,
+                   cp != '' AND acfe_branch IN ('Billing', 'Corruption', 'Financial statement', 'Skimming'), cp,
+                   rule) AS target_id
+    FROM signals_scored WHERE weight > 0 AND acfe_branch != 'Anomaly'),
+agg AS (
+    SELECT acfe_branch, target_type, target_id, sum(weight) AS rule_pts, arraySort(groupArray(rule)) AS rules
+    FROM (SELECT DISTINCT acfe_branch, target_type, target_id, rule, weight FROM s)
+    GROUP BY acfe_branch, target_type, target_id),
+best AS (
+    SELECT s.acfe_branch AS acfe_branch, s.target_type AS target_type, s.target_id AS target_id,
+           uniqExact(s.entry_number) AS n_entries,
+           -- prefer entries without a look-alike hint, then the highest entry score
+           argMax(es.entry_number, (es.harmless_hint = '', es.score)) AS best_entry,
+           max(es.score) AS best_score
+    FROM s JOIN entry_scores es ON es.entry_number = s.entry_number
+    WHERE s.entry_number != ''
+    GROUP BY acfe_branch, target_type, target_id)
+SELECT a.acfe_branch AS acfe_branch, a.target_type AS target_type, a.target_id AS target_id,
+       multiIf(a.target_type = 'person' AND p.name != '', p.name,
+               a.target_type = 'pattern' AND c.title != '', c.title, a.target_id) AS target_name,
+       a.rules AS rules, a.rule_pts + ifNull(b.best_score, 0) AS score,
+       ifNull(b.n_entries, 0) AS n_entries, ifNull(b.best_entry, '') AS best_entry,
+       if(a.acfe_branch = 'Control override', true, false) AS control_breach_only,
+       row_number() OVER (PARTITION BY a.acfe_branch ORDER BY a.rule_pts + ifNull(b.best_score, 0) DESC, a.target_id)
+           AS rank_in_branch
+FROM agg a
+LEFT JOIN best b ON b.acfe_branch = a.acfe_branch AND b.target_type = a.target_type AND b.target_id = a.target_id
+LEFT JOIN people p ON p.person_id = a.target_id
+LEFT JOIN rule_catalog c ON c.rule = a.target_id;

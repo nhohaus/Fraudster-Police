@@ -17,11 +17,13 @@ mise exec -- gcloud auth login && mise exec -- gcloud auth application-default l
 mise run setup             # Python + npm deps, starts ClickHouse in Docker
 mise run download          # free ledger + records zip for practice
 mise run load              # load them into ClickHouse
-mise run pipeline          # parsing, rules R01-R18, checks A01-A07, scores, PBC picks (free, ~25 s)
+mise run pipeline          # parsing, rules R01-R18, checks A01-A07, scores, hypotheses, PBC picks (free, ~25 s)
 mise run dev               # API on :8000, UI on http://localhost:5173
 ```
 
-For the Final: `DATASET=final mise run download && DATASET=final mise run load && DATASET=final mise run pipeline`, and set `DATASET=final` in `.env`.
+For the Final: `DATASET=final mise run download && DATASET=final mise run load && DATASET=final mise run pipeline`, then
+`DATASET=final mise run check-format` (does every ledger source still parse? fix `sql/00_views.sql` below 95 %),
+and set `DATASET=final` in `.env`.
 
 ## Tasks
 
@@ -30,6 +32,9 @@ For the Final: `DATASET=final mise run download && DATASET=final mise run load &
 | `mise run dev` | Backend (hot reload) + frontend dev server |
 | `mise run serve` | Production-style: builds the UI, backend serves everything on :8000 |
 | `mise run test` / `mise run lint` | Backend tests / ruff |
+| `mise run check-format` | Parsing coverage per ledger source + records loaded (run first on the Final) |
+| `mise run hard-links` | Rule-based hard links from every document we hold (free, no AI; `-- --refresh` to redo) |
+| `mise run eval` | Scorecard: where known practice culprits / innocents rank (evaluation only) |
 | `mise run usage` | Our metered units (free call) |
 
 `mise tasks` lists everything.
@@ -70,12 +75,35 @@ API: `POST /api/runs/{id}/investigate`, `GET /api/runs/{id}/investigation`. Scor
 practice answers with `mise run eval -- --run <run_id>` (evaluation only). Cloud Run is deployed with
 `--no-cpu-throttling` so the background thread keeps its CPU.
 
+## Hypotheses and hard links (lessons from practice)
+
+Practice taught us (see [analytics/LESSONS.md](analytics/LESSONS.md)): every proven culprit was tied to the money by a
+**document**, never by ledger signals alone; approvers collect signals by volume; the most extreme case of a pattern
+is often a planted decoy. The backend now builds on that:
+
+- `hypotheses` (built in `sql/30_scoring.sql`, `GET /api/hypotheses`): scheme × target (person, counterparty or rule)
+  with the single best entry to request. Budget rule: at most 2 units per hypothesis.
+- `person_scores.control_breach_only` (also on `/api/leads`): the person broke a control (self-approval, over-limit
+  or undelegated approval) but no rule ties money to them. Never accuse on that alone.
+- `hard_links.py` → ClickHouse table `hard_links` (`GET /api/hard-links/{entry}`): rule-based parsers for the decisive
+  document types (payee setup, account holder, personnel file household, change histories, registry, timesheet,
+  claims vs receipts, staff warnings in correspondence). Free and deterministic; runs on documents we already hold and
+  is attached to every `evidence.extract` result, so the investigator sees it.
+- The investigator prompts follow the method: hard link or no accusation, bystanders until a document says otherwise,
+  decoy check, ≤ 2 units per hypothesis. An assessment that recommends accusing a control-breach-only person without a
+  hard link is held back (`request_more`). Known practice answers stay in `eval/` and never reach runtime code.
+- Rules added from the analytics work: **R10g** pay far above the job title's median, **R12c** a sales rep whose
+  December customers got several credit notes after year end.
+
+`analytics/` is the original DuckDB package from pull request 1, kept for reference only. The app does not use it.
+
 ## Layout
 
 ```
 backend/src/fraudster/   config, download, load (ClickHouse), pipeline + sql/ (detection), leads (case API),
                          pbc_client (metered), llm (Gemini), app (FastAPI)
 backend/tests/
+analytics/               reference only: DuckDB version of the analysis + LESSONS.md (not used by the app)
 frontend/                React + Vite UI (proxies /api to :8000 in dev)
 data/<dataset>/          free downloads (git-ignored, `mise run download`)
 cache/<dataset>/pbc/     metered responses (committed!)

@@ -1,0 +1,149 @@
+"""Rule-based hard links on document texts seen on practice (ported from analytics/tests/test_extract_facts.py).
+
+Two text styles occur: browser innerText (labels glued to values) and our own HTML-to-text (spaces, line
+breaks). The parsers must read both. No ClickHouse needed: lookups are passed in.
+"""
+
+from fraudster.hard_links import doc_text, links, parse
+
+STAFF = {"kenji w. everford": "p-00064", "lucas k. fairmore": "p-00343", "callum e. northwood": "p-00019",
+         "victor y. merbrook": "p-00051", "taylor n. cromley": "p-00203", "vera d. cromton": "p-00277"}
+PAYSLIPS = {"GJ-2025-0002062": ("p-00343", "Lucas K. Fairmore"), "GJ-2025-0015702": ("p-00064", "Kenji W. Everford")}
+
+KENJI_PAYEE = ("- Payee setup record ACCT-779773792037\nPayee setup recordAccountACCT-779773792037\nPayee name as keyed"
+               "name as keyed on the paymentAddress as keyedNone recordedSet up frompayee setup formFirst paid on2025-01-27"
+               "First paymentGJ-2025-0002062Account entered on that payment byNone recorded")
+KENJI_PF = ("Personnel file\nEmployeeKenji W. EverfordPerson IDp-00064TitleProduction technicianDepartmentProductionRolestaff"
+            "SiteFabrication plantManagerCallum E. Northwood (p-00019)Hire date2025-05-12Leave dateNone recordedApproval limit0.00"
+            "Home address1548 Bridge Lane; BrightwaterPayroll accountACCT-779773792037Expense reimbursement accountNone recorded"
+            "Monthly gross pay7,478.09\nEmergency contacts and household\nContactRelationshipAddress\nAmara R. Merwickspouse"
+            "4323 Juniper Road; Dunmore\nHR actions\nHR actionEffective onAmountReference\nNone recorded---")
+KENJI_TS = ("Record,Timesheet and attendance summary\r\nEmployee number,145397\r\n"
+            "Period,Regular hours,Overtime hours,Days absent,Payslip journal\r\n"
+            + "".join(f"2025-{m:02d},160,8,0,GJ-2025-00{m}\r\n" for m in range(5, 13)))
+KENJI_CH = ("Record,Change history about a ledger entry\r\nJournal entry,GJ-2025-0015702\r\nFurther changes,no\r\n"
+            "Changed at,Changed by,Record,Record type,Field,Old value,New value\r\n"
+            "2025-05-07 16:50,Lucas K. Fairmore (p-00343),p-00064,people,record,-,created\r\n")
+CALLUM_CH = ("Record,Change history about a ledger entry\r\nChanged at,Changed by,Record,Record type,Field,Old value,New value\r\n"
+             "2025-01-22 10:40,Callum E. Northwood (p-00019),supplier-00023,vendors,bank_notice,-,ACCT-785719231206\r\n")
+EMIL_MAIL = ("Aisha V. Blackwick (p-00159)2025-10-11 14:26\nTo: Emil K. Merwood (p-00339)\nClaim query employee 414196One receipt "
+             "total differs from the amount claimed on your latest claim. Please confirm which is right.\nEmil K. Merwood (p-00339)"
+             "2025-10-12 10:37\nRe: Claim query employee 414196The amounts are as submitted.")
+CLAIM = ("Expense claim formClaimEC-6180Submitted on2025-07-14\nClaimantDiego C. BlackleyEmployee number541303\n"
+         "LineCategoryMerchantExpense dateClaimedNote\n1TravelHarbor View Hotel2025-06-301,457.20-\n"
+         "2Office and suppliesBytewise Electronics2025-06-26211.98-\n3TravelHarbor View Hotel2025-06-30145.77-\nTotal claimedUSD 1,814.95")
+
+# Our own HTML-to-text style (spaces and line breaks), from documents received on practice.
+VICTOR_PF = ("Employee number 904258 \n Personnel file \n\n Employee Victor Y. Merbrook Person ID p-00051 Title Production "
+             "technician Department Production Role staff Site Vacuum test facility Manager Callum E. Northwood (p-00019) Hire "
+             "date 2018-09-28 Leave date 2025-04-19 Approval limit 0.00 Home address 5588 Foundry Avenue; Ashby Cross Payroll "
+             "account ACCT-641792980022 Expense reimbursement account None recorded Monthly gross pay 5,165.34 \n\n\n "
+             "Emergency contacts and household \n \n Contact Relationship Address \n \n Susan M. Greenwell partner 5588 Foundry "
+             "Avenue; Ashby Cross \n \n\n\n HR actions \n \n HR action Effective on Amount Reference")
+VICTOR_HOLDER = ("Bank details on file Account ACCT-641792980022 \n Account holder Victor Y. Merbrook Holder address 5588 "
+                 "Foundry Avenue; Ashby Cross Bank Dunmore Credit Bank")
+VICTOR_CH = ("Record,Change history about a ledger entry\nJournal entry,GJ-2025-0015983\n\n"
+             "Changed at,Changed by,Record,Record type,Field,Old value,New value\n"
+             "2025-04-16 15:37,Lucas K. Fairmore (p-00343),p-00051,people,leave_date,-,2025-04-19\n"
+             "2025-04-20 11:55,Taylor N. Cromley (p-00203),p-00051,people,payroll_status,leaver,active\n")
+ZIMGATE_CH = ("Record,Change history about a ledger entry\nSupplier onboarded on,2023-03-10\n"
+              "Supplier onboarded by,Vera D. Cromton (p-00277)\n\n"
+              "Changed at,Changed by,Record,Record type,Field,Old value,New value\nNone recorded,-,-,-,-,-,-\n")
+
+
+def _docs(*items):
+    return [(f"d{i}", fn, parse(fn, text)) for i, (fn, text) in enumerate(items)]
+
+
+def test_parsers_browser_style():
+    p = parse("payee_setup-ACCT-779773792037.html", KENJI_PAYEE)
+    assert p["first_payment"] == "GJ-2025-0002062" and p["address"] is None
+    pf = parse("personnel_file-p-00064.html", KENJI_PF)
+    assert pf["person_id"] == "p-00064" and pf["payroll_account"] == "ACCT-779773792037"
+    assert pf["household"][0]["name"] == "Amara R. Merwick" and pf["household"][0]["relation"] == "spouse"
+    assert parse("timesheet-p-00064.csv", KENJI_TS)["identical_hours"] is True
+
+
+def test_parsers_spaced_style():
+    soup = KENJI_PAYEE.replace("Payee name as keyed", "\nPayee name as keyed\n").replace("First payment", "\nFirst payment\n")
+    assert parse("payee_setup-x.html", soup)["first_payment"] == "GJ-2025-0002062"
+    pf = parse("personnel_file-p-00051.html", VICTOR_PF)
+    assert pf["employee"] == "Victor Y. Merbrook" and pf["home_address"] == "5588 Foundry Avenue; Ashby Cross"
+    assert pf["household"] == [{"name": "Susan M. Greenwell", "relation": "partner", "address": "5588 Foundry Avenue; Ashby Cross"}]
+    assert parse("account_holder-ACCT-641792980022.html", VICTOR_HOLDER)["holder"] == "Victor Y. Merbrook"
+
+
+def test_ghost_employee_links():
+    docs = _docs(("payee_setup-ACCT-779773792037.html", KENJI_PAYEE), ("personnel_file-p-00064.html", KENJI_PF),
+                 ("timesheet-p-00064.csv", KENJI_TS), ("entry_change_history-15702.csv", KENJI_CH))
+    found = links("GJ-2025-0015702", docs, STAFF, PAYSLIPS.get, PAYSLIPS["GJ-2025-0015702"])
+    kinds = {(x["link_type"], x["strength"], x["person_hint"]) for x in found}
+    assert ("ACCOUNT_FIRST_PAID_FOR_OTHER", "hard", "Lucas K. Fairmore (p-00343)") in kinds
+    assert ("RECORD_CREATED_BY", "hard", "Lucas K. Fairmore (p-00343)") in kinds
+    assert ("IDENTICAL_TIMESHEET", "soft", "") in kinds
+    assert ("PAYEE_WITHOUT_NAME", "soft", "") in kinds
+
+
+def test_bank_change_warnings_and_claims():
+    docs = _docs(("entry_change_history-33450.csv", CALLUM_CH), ("entry_correspondence-32510.html", EMIL_MAIL),
+                 ("claim_form-21790.html", CLAIM))
+    docs += [("r2", "expense_receipt-21790.2.html", {"total": "211.98"}),
+             ("r3", "expense_receipt-21790.3.html", {"total": "145.77"})]
+    found = links("GJ-X", docs, STAFF)
+    kinds = {x["link_type"] for x in found}
+    assert {"BANK_DETAILS_CHANGED_BY", "STAFF_WARNING", "CLAIM_EXCEEDS_RECEIPT"} <= kinds
+    bank = next(x for x in found if x["link_type"] == "BANK_DETAILS_CHANGED_BY")
+    assert bank["strength"] == "hard" and bank["person_hint"] == "Callum E. Northwood (p-00019)"
+    claim = next(x for x in found if x["link_type"] == "CLAIM_EXCEEDS_RECEIPT")
+    assert "1457.2" in claim["detail"] and claim["document_ids"][0] == "d2"
+    warnings = {x["detail"] for x in found if x["link_type"] == "STAFF_WARNING"}
+    assert warnings == {"AP: receipt differs from claim", "claimant insists on amounts"}
+
+
+def test_household_holder_is_hard_link_to_the_staff_member():
+    holder = VICTOR_HOLDER.replace("Account holder Victor Y. Merbrook", "Account holder Susan M. Greenwell")
+    docs = _docs(("personnel_file-p-00051.html", VICTOR_PF), ("account_holder-ACCT-999.html", holder))
+    found = links("GJ-2025-0099999", docs, STAFF)
+    hh = [x for x in found if x["link_type"] == "HOLDER_IS_HOUSEHOLD"]
+    assert hh and hh[0]["strength"] == "hard" and hh[0]["person_hint"] == "Victor Y. Merbrook (p-00051)"
+    assert any(x["link_type"] == "HOLDER_AT_STAFF_ADDRESS" for x in found)
+
+
+def test_own_salary_account_is_not_a_link():
+    """The employee holding their own payroll account is normal: no hard link."""
+    docs = _docs(("personnel_file-p-00051.html", VICTOR_PF), ("account_holder-ACCT-641792980022.html", VICTOR_HOLDER),
+                 ("entry_change_history-15983.csv", VICTOR_CH))
+    found = links("GJ-2025-0015983", docs, STAFF, entry_payee=("p-00051", "Victor Y. Merbrook"))
+    assert not [x for x in found if x["strength"] == "hard"]
+    react = [x for x in found if x["link_type"] == "LEAVER_REACTIVATED_BY"]
+    assert react and react[0]["person_hint"] == "Taylor N. Cromley (p-00203)" and react[0]["strength"] == "soft"
+
+
+def test_supplier_onboarded_by_and_requester_accepting_goods():
+    po = "Purchase order No. PO-1 Supplier ID supplier-00002 Requested by Vera D. Cromton (p-00277) Payment terms 5 days"
+    gr = "Purchase order .... : PO-1 Accepted by ....... : Vera D. Cromton (p-00277) \n Stores log entry"
+    docs = _docs(("entry_change_history-35695.csv", ZIMGATE_CH), ("purchase_order-35695.html", po),
+                 ("goods_receipt-35695.html", gr))
+    kinds = {(x["link_type"], x["person_hint"]) for x in links("GJ-2025-0035695", docs, STAFF)}
+    assert ("SUPPLIER_ONBOARDED_BY", "Vera D. Cromton (p-00277)") in kinds
+    assert ("REQUESTED_AND_ACCEPTED", "Vera D. Cromton (p-00277)") in kinds
+
+
+def test_assessment_without_hard_link_is_held_back_for_control_breach_only(monkeypatch):
+    from fraudster import investigator
+    monkeypatch.setattr(investigator, "query_dicts", lambda *_a, **_k: [{"control_breach_only": 1}])
+    a = {"responsible_name": "Approver A. Person", "responsible_person_id": "p-00001", "recommendation": "accuse"}
+    investigator._hard_link_check("practice", a, {"GJ-1": {"hard_links": []}})
+    assert a["recommendation"] == "request_more" and "Held back" in a["hard_link_warning"]
+
+    linked = {"GJ-1": {"hard_links": [{"strength": "hard", "person_hint": "Approver A. Person (p-00001)",
+                                       "link_type": "BANK_DETAILS_CHANGED_BY", "detail": "x"}]}}
+    b = {"responsible_name": "Approver A. Person", "responsible_person_id": "p-00001", "recommendation": "accuse"}
+    investigator._hard_link_check("practice", b, linked)
+    assert b["recommendation"] == "accuse" and len(b["hard_links"]) == 1 and "hard_link_warning" not in b
+
+
+def test_doc_text_strips_html(tmp_path):
+    p = tmp_path / "x.html"
+    p.write_text("<html><style>b{}</style><body><td>Account holder</td><td>A &amp; B</td></body></html>")
+    assert doc_text(p) == "Account holder A & B"

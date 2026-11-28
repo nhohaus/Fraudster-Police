@@ -3,13 +3,15 @@
 Free in units: it only reads documents we already received. Results are cached per entry in ClickHouse
 (`doc_facts`) and shared by every run, so each entry is read once. Every fact cites a document_id, because
 an accusation may only cite documents we received.
+
+Alongside the AI reading, the rule-based parser in hard_links.py (free, deterministic) adds `hard_links`:
+documents that tie money to a person (account holder, registry owner, record or bank change created by ...)
+and staff warnings from correspondence. They are recomputed from stored rows, not cached in doc_facts.
 """
 
 from __future__ import annotations
 
-import html
 import json
-import re
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +19,7 @@ from pathlib import Path
 from google.genai import types
 from pydantic import BaseModel, Field
 
+from . import hard_links
 from .config import settings
 from .db import client, query_dicts
 from .llm import gemini
@@ -59,11 +62,7 @@ make involvement knowing. Cite the document_id for every fact."""
 
 
 def _doc_text(path: Path) -> str:
-    raw = path.read_text(errors="replace")
-    if path.suffix.lower() in (".html", ".htm"):
-        raw = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=re.DOTALL | re.IGNORECASE)
-        raw = html.unescape(re.sub(r"<[^>]+>", " ", raw))
-    return re.sub(r"[ \t]+", " ", raw).strip()[:MAX_TEXT_PER_DOC]
+    return hard_links.doc_text(path)[:MAX_TEXT_PER_DOC]
 
 
 def _parts(c: PbcClient, documents: list[dict]) -> list[types.Part]:
@@ -89,10 +88,20 @@ def cached(dataset: str, tx: str) -> dict | None:
     return json.loads(rows[0]["facts"]) if rows else None
 
 
+def with_hard_links(dataset: str, tx: str, facts: dict, refresh: bool = False) -> dict:
+    """Attach the rule-based hard links. A parser failure must never block the AI reading."""
+    try:
+        facts["hard_links"] = hard_links.extract(dataset, tx, refresh=refresh)
+    except Exception as e:  # noqa: BLE001
+        print(f"[evidence] hard links for {tx} failed: {e}")
+        facts["hard_links"] = []
+    return facts
+
+
 def extract(dataset: str, tx: str, refresh: bool = False) -> dict | None:
     """Facts for one entry we already hold documents for. None if we hold none (nothing is requested here)."""
     if not refresh and (hit := cached(dataset, tx)) is not None:
-        return hit
+        return with_hard_links(dataset, tx, hit)
     c = PbcClient(dataset)
     payload = c.cached(tx)
     if not payload or not payload.get("documents"):
@@ -116,7 +125,7 @@ def extract(dataset: str, tx: str, refresh: bool = False) -> dict | None:
     facts["documents"] = [{"document_id": d["document_id"], "filename": d["filename"]} for d in payload["documents"]]
     client(dataset).insert("doc_facts", [[tx, datetime.fromtimestamp(time.time(), UTC), model, json.dumps(facts)]],
                            column_names=["transaction_id", "extracted_at", "model", "facts"])
-    return facts
+    return with_hard_links(dataset, tx, facts, refresh=refresh)
 
 
 def main() -> None:
