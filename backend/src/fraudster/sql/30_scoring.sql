@@ -1,0 +1,155 @@
+-- Rule catalog, scores and PBC picks. Scores decide what to look at first and which entries to request;
+-- they never decide guilt. Tune weights here (35 = very specific, 5 = mostly noise, 0 = shown, not scored).
+
+CREATE OR REPLACE TABLE rule_catalog (
+    rule String, weight Float64, level LowCardinality(String), acfe_branch LowCardinality(String),
+    title String, innocent String
+) ENGINE = MergeTree ORDER BY rule;
+
+INSERT INTO rule_catalog VALUES
+('R01',  10, 'entry',        'Billing',             'Invoice paid within 7 days (median 31)',           'Discount, short terms'),
+('R01b', 25, 'counterparty', 'Billing',             'Supplier median payment <= 10 days',              'Contract terms'),
+('R02',  35, 'entry',        'Billing',             'Same invoice paid twice',                          'Caught and voided'),
+('R03',  25, 'entry',        'Billing',             'Payment without matching invoice',                 'Prior-year item'),
+('R04',  20, 'entry',        'Billing',             '>= 3 invoices in 7 days just under a limit',       'Partial deliveries'),
+('R05a', 15, 'entry',        'Control override',    'Self-approved',                                    'System auto-approval'),
+('R05b', 25, 'entry',        'Control override',    'Above approval limit',                             'Delegation'),
+('R06',  15, 'entry',        'Control override',    'Journal approved without valid delegation',        'Not in register'),
+('R07',  20, 'entry',        'Billing',             'Journal wire to payee not on supplier list',       'Rent, fees under contract'),
+('R07b', 25, 'entry',        'Billing',             'Wire paid to an employee outside payroll',         'Relocation or allowance'),
+('R08a',  0, 'entry',        'Corruption',          'Supplier interest declared before use',            'Is the look-alike'),
+('R08b', 30, 'entry',        'Corruption',          'Supplier interest declared late',                  'Interest arose later'),
+('R09a', 15, 'entry',        'Expense reimbursement','Same expense amount claimed again',               'Recurring fixed cost'),
+('R09b',  5, 'entry',        'Expense reimbursement','Expense just under 500',                          'Normal spend'),
+('R09c',  5, 'entry',        'Expense reimbursement','Expense approved by non-manager',                 'Absence cover'),
+('R10a', 35, 'entry',        'Payroll',             'Paid employee not in staff directory',             'Leaver'),
+('R10b', 35, 'entry',        'Payroll',             'Paid after final pay',                             'Late settlement'),
+('R10c', 25, 'entry',        'Payroll',             'Two regular payslips in a month',                  'Correction run'),
+('R10d', 15, 'entry',        'Payroll',             'On payroll without manager',                       'Senior role'),
+('R11',  15, 'counterparty', 'Billing',             'Supplier average invoice up every quarter',        'Inflation, volume'),
+('R12',  30, 'entry',        'Financial statement', 'Year-end sale credited in Jan or unshipped',       'Genuine return'),
+('R12b', 20, 'entry',        'Financial statement', 'Product sale without shipment',                    'Bill-and-hold contract'),
+('R13',  20, 'entry',        'Skimming',            'Receipt booked to odd account',                    'Supplier refund'),
+('R14',  30, 'entry',        'Financial statement', 'Customer also paid by the company',                'Customer is supplier'),
+('R15',  15, 'entry',        'Financial statement', 'Debits to fixed assets outside property purchase', 'Real capex'),
+('R16',  15, 'entry',        'Asset misappropriation','Stock count adjustment / write-off',             'Documented shrinkage'),
+('R17',  15, 'entry',        'Financial statement', 'Period-end manual journal on revenue/AR/stock/assets', 'Normal accrual'),
+('R18',  10, 'entry',        'Billing',             'Payment outside Tue/Thu runs',                     'Urgent payment'),
+('A01',  10, 'entry',        'Anomaly',             'Rare account combination for its source',          'One-off'),
+('A02',  10, 'entry',        'Anomaly',             'Posting in a source the person almost never uses', 'Cover'),
+('A03',   5, 'entry',        'Anomaly',             'Round amount (>= 1,000) in a manual entry',        'Fixed fees'),
+('A04',   5, 'entry',        'Anomaly',             'Weekend posting',                                  'Close work'),
+('A05',  10, 'entry',        'Anomaly',             'Counterparty seen <= 2 times, large amount',       'One-time buy'),
+('A06',   5, 'person',       'Anomaly',             'Benford deviation per approver',                   'Standard amounts'),
+('A07',   5, 'entry',        'Anomaly',             'Monthly account movement > 3x typical',            'Seasonality');
+
+-- Counterparty of each entry, from whichever parsed table knows it.
+CREATE OR REPLACE TABLE entry_counterparty ENGINE = MergeTree ORDER BY entry_number AS
+SELECT entry_number, any(name) AS counterparty FROM (
+    SELECT entry_number, supplier_name AS name FROM ap_invoices
+    UNION ALL SELECT entry_number, supplier_name FROM ap_payments
+    UNION ALL SELECT entry_number, customer_name FROM sales_docs
+    UNION ALL SELECT entry_number, party_name FROM receipts
+    UNION ALL SELECT entry_number, payee_raw FROM wire_payments)
+WHERE name != '' GROUP BY entry_number;
+
+CREATE OR REPLACE TABLE signals_scored ENGINE = MergeTree ORDER BY entry_number AS
+SELECT s.entry_number AS entry_number, s.rule AS rule, s.counterparty AS counterparty, s.person_id AS person_id,
+       s.detail AS detail, c.weight AS weight, c.level AS level, c.acfe_branch AS acfe_branch, c.title AS title,
+       if(s.counterparty != '', s.counterparty, ifNull(ec.counterparty, '')) AS cp
+FROM signals s JOIN rule_catalog c ON c.rule = s.rule
+LEFT JOIN entry_counterparty ec ON ec.entry_number = s.entry_number;
+
+-- Entry score = distinct entry-rule weights + 0.5 x counterparty-level weights of its counterparty;
+-- halved when the entry is an already-caught look-alike.
+CREATE OR REPLACE TABLE entry_scores ENGINE = MergeTree ORDER BY entry_number AS
+WITH er AS (
+    SELECT entry_number, any(cp) AS cp, groupUniqArray(rule) AS rules,
+           sum(weight) AS w FROM (SELECT DISTINCT entry_number, rule, weight, cp FROM signals_scored WHERE entry_number != '')
+    GROUP BY entry_number),
+cpw AS (
+    SELECT cp, sum(weight) AS w, groupUniqArray(rule) AS rules
+    FROM (SELECT DISTINCT cp, rule, weight FROM signals_scored WHERE entry_number = '' AND cp != '') GROUP BY cp)
+SELECT er.entry_number AS entry_number, e.posting_date AS posting_date, e.source AS source, e.memo AS memo,
+       e.amount AS amount, e.preparer_id AS preparer_id, e.approver_id AS approver_id, er.cp AS counterparty,
+       arraySort(arrayConcat(er.rules, ifNull(cpw.rules, []))) AS rules,
+       h.hint AS harmless_hint,
+       (er.w + 0.5 * ifNull(cpw.w, 0)) * if(h.hint != '', 0.5, 1) AS score
+FROM er JOIN entries e ON e.entry_number = er.entry_number
+LEFT JOIN cpw ON cpw.cp = er.cp
+LEFT JOIN (SELECT entry_number, any(hint) AS hint FROM harmless_hints GROUP BY entry_number) h
+    ON h.entry_number = er.entry_number;
+
+-- Who each signal points at: an explicit person, else everyone with a role on the entry.
+CREATE OR REPLACE TABLE person_signals ENGINE = MergeTree ORDER BY (person_id, rule) AS
+SELECT s.person_id AS person_id, s.entry_number AS entry_number, s.rule AS rule, s.weight AS weight, 'named' AS role,
+       s.detail AS detail
+FROM signals_scored s WHERE s.person_id != ''
+UNION ALL
+SELECT r.person_id AS person_id, s.entry_number AS entry_number, s.rule AS rule, s.weight AS weight, r.role AS role,
+       s.detail AS detail
+FROM signals_scored s JOIN people_roles r ON r.entry_number = s.entry_number
+WHERE s.person_id = '' AND s.entry_number != '';
+
+-- Person score = (distinct rule weights pointing at them + their best entry score), halved for processor roles
+-- (clerks touch every transaction, so they collect signals by volume alone).
+CREATE OR REPLACE TABLE person_scores ENGINE = MergeTree ORDER BY person_id AS
+WITH pr AS (
+    SELECT person_id, sum(weight) AS w, groupArray(rule) AS rules
+    FROM (SELECT DISTINCT person_id, rule, weight FROM person_signals) GROUP BY person_id),
+best AS (
+    SELECT ps.person_id AS person_id, max(es.score) AS best_entry, argMax(es.entry_number, es.score) AS best_entry_number,
+           uniqExact(ps.entry_number) AS flagged_entries, groupUniqArray(ps.role) AS roles
+    FROM person_signals ps LEFT JOIN entry_scores es ON es.entry_number = ps.entry_number GROUP BY ps.person_id)
+SELECT pr.person_id AS person_id, p.name AS name, p.title AS title, p.department AS department,
+       p.employee_no AS employee_no, p.is_processor AS is_processor,
+       arraySort(pr.rules) AS rules, b.roles AS roles, b.flagged_entries AS flagged_entries,
+       b.best_entry_number AS best_entry_number,
+       pr.w + ifNull(b.best_entry, 0) AS raw_score,
+       (pr.w + ifNull(b.best_entry, 0)) * if(p.is_processor, 0.5, 1) AS score
+FROM pr LEFT JOIN people p ON p.person_id = pr.person_id LEFT JOIN best b ON b.person_id = pr.person_id
+WHERE pr.w > 0;
+
+-- Counterparty score = distinct rule weights on it + best entry score with it (billing schemes show up here).
+CREATE OR REPLACE TABLE counterparty_scores ENGINE = MergeTree ORDER BY counterparty AS
+WITH cr AS (
+    SELECT cp, sum(weight) AS w, groupArray(rule) AS rules
+    FROM (SELECT DISTINCT cp, rule, weight FROM signals_scored WHERE cp != '') GROUP BY cp)
+SELECT cr.cp AS counterparty, arraySort(cr.rules) AS rules,
+       multiIf(cr.cp IN (SELECT name FROM suppliers), 'supplier', cr.cp IN (SELECT name FROM customers), 'customer',
+               cr.cp IN (SELECT name FROM people), 'employee', 'unlisted') AS kind,
+       cr.w + ifNull(b.best, 0) AS score, b.flagged_entries AS flagged_entries
+FROM cr LEFT JOIN (SELECT counterparty, max(score) AS best, count() AS flagged_entries FROM entry_scores GROUP BY counterparty) b
+    ON b.counterparty = cr.cp
+WHERE cr.w > 0;
+
+-- PBC picks: up to 3 entries per lead, one per distinct rule pattern, so each request tests a different
+-- hypothesis. Entries without look-alike hints first, then the document-rich side (invoice / claim / payslip /
+-- sale before payment), then score.
+CREATE OR REPLACE TABLE pbc_candidates ENGINE = MergeTree ORDER BY (lead_type, lead_id, pick) AS
+WITH leads AS (
+    SELECT 'person' AS lead_type, person_id AS lead_id, name AS lead_name, score AS lead_score FROM person_scores
+    UNION ALL
+    SELECT 'counterparty', counterparty, counterparty, score FROM counterparty_scores),
+lead_entries AS (
+    SELECT 'person' AS lead_type, person_id AS lead_id, entry_number FROM person_signals WHERE entry_number != ''
+    UNION ALL
+    SELECT 'counterparty', cp, entry_number FROM signals_scored WHERE entry_number != '' AND cp != ''),
+ranked AS (
+    SELECT DISTINCT l.lead_type AS lead_type, l.lead_id AS lead_id, l.lead_name AS lead_name, l.lead_score AS lead_score,
+           es.entry_number AS entry_number, es.score AS score, es.rules AS rules, es.source AS source,
+           es.harmless_hint AS harmless_hint, arrayStringConcat(es.rules, '+') AS pattern,
+           if(es.source = 'Cash Disbursements', 1, 0) AS payment_side
+    FROM leads l JOIN lead_entries le ON le.lead_type = l.lead_type AND le.lead_id = l.lead_id
+    JOIN entry_scores es ON es.entry_number = le.entry_number
+    WHERE es.score > 0),
+one_per_pattern AS (
+    SELECT * FROM ranked
+    ORDER BY lead_type, lead_id, pattern, harmless_hint != '', payment_side, score DESC
+    LIMIT 1 BY lead_type, lead_id, pattern)
+SELECT lead_type, lead_id, lead_name, lead_score, entry_number, score AS entry_score, rules, source, harmless_hint,
+       row_number() OVER (PARTITION BY lead_type, lead_id
+                          ORDER BY harmless_hint != '', payment_side, score DESC, entry_number) AS pick
+FROM one_per_pattern
+ORDER BY lead_type, lead_id, pick
+LIMIT 3 BY lead_type, lead_id;
