@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # One-time Google Cloud setup for Fraudster Police on Cloud Run.
 # Usage: GCP_PROJECT=my-project [GCP_REGION=europe-west3] mise run gcp:setup
-# Reads secret values from .env (AUDIT_CLUE_TOKEN, CLICKHOUSE_URL, APP_PASSWORD, GEMINI_API_KEY, GRADIUM_API_KEY).
+# Reads secret values from .env (AUDIT_CLUE_TOKEN, CLICKHOUSE_URL, APP_PASSWORD, GRADIUM_API_KEY;
+# GEMINI_API_KEY only if not using Vertex AI).
 set -euo pipefail
 : "${GCP_PROJECT:?set GCP_PROJECT}"
 REGION="${GCP_REGION:-europe-west3}"
@@ -13,6 +14,11 @@ gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregi
 
 gcloud iam service-accounts describe "$SA" >/dev/null 2>&1 || \
   gcloud iam service-accounts create fraudster-run --display-name "Fraudster Police (Cloud Run)"
+
+# Gemini via Vertex AI: let the Cloud Run service account call models in this project.
+gcloud projects add-iam-policy-binding "$GCP_PROJECT" --member "serviceAccount:$SA" \
+  --role roles/aiplatform.user --condition=None >/dev/null
+echo "granted roles/aiplatform.user to $SA"
 
 # Secrets from .env -> Secret Manager (new version on every run).
 set -a; source .env; set +a

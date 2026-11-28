@@ -16,7 +16,7 @@ gcloud run deploy fraudster-police \
   --project "$GCP_PROJECT" --region "$REGION" --source . \
   --service-account "$SA" \
   --set-secrets "$secrets" \
-  --set-env-vars "DATASET=${DATASET},DATA_DIR_OVERRIDE=/tmp/data,CACHE_DIR_OVERRIDE=/tmp/cache,PBC_CACHE_CLICKHOUSE=true,GOOGLE_CLOUD_PROJECT=${GCP_PROJECT}" \
+  --set-env-vars "DATASET=${DATASET},DATA_DIR_OVERRIDE=/tmp/data,CACHE_DIR_OVERRIDE=/tmp/cache,PBC_CACHE_CLICKHOUSE=true,GOOGLE_CLOUD_PROJECT=${GCP_PROJECT},GCP_PROJECT=${GCP_PROJECT}" \
   --allow-unauthenticated \
   --min-instances 1 --max-instances 2 --cpu 1 --memory 1Gi --timeout 300
 

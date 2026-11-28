@@ -18,8 +18,14 @@ class Settings(BaseSettings):
     clickhouse_url: str = "http://localhost:8123"
     clickhouse_database: str = "fraudster"
 
+    # Gemini runs on Vertex AI in the hackathon GCP project (no API key: uses gcloud ADC locally and the
+    # Cloud Run service account in production). Set GEMINI_API_KEY + GEMINI_USE_VERTEX=false for AI Studio.
+    gemini_use_vertex: bool = True
+    gcp_project: str = "berlinhack26ber-4013"
+    gemini_location: str = "global"
+    gemini_model: str = "gemini-4-neon"          # strongest: reasoning, case narratives
+    gemini_fast_model: str = "gemini-3.8-flash"  # cheap: bulk document extraction
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-pro"
     gradium_api_key: str = ""
 
     # Basic-auth password for the hosted app (Cloud Run). Empty = no auth (local dev).
