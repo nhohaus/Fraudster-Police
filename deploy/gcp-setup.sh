@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # One-time Google Cloud setup for Fraudster Police on Cloud Run.
-# Usage: GCP_PROJECT=my-project [GCP_REGION=europe-west3] mise run gcp:setup
+# Usage: GCP_PROJECT=my-project [GCP_REGION=europe-west4] mise run gcp:setup
 # Reads secret values from .env (AUDIT_CLUE_TOKEN, CLICKHOUSE_URL, APP_PASSWORD, GRADIUM_API_KEY;
 # GEMINI_API_KEY only if not using Vertex AI).
 set -euo pipefail
 : "${GCP_PROJECT:?set GCP_PROJECT}"
-REGION="${GCP_REGION:-europe-west3}"
+REGION="${GCP_REGION:-europe-west4}"
 # Hackathon accounts cannot edit project IAM, so we run as the default Compute SA (has Editor,
 # which covers Vertex AI) and grant it access to our secrets only.
 PROJECT_NUMBER="$(gcloud projects describe "$GCP_PROJECT" --format='value(projectNumber)')"

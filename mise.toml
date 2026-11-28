@@ -9,7 +9,7 @@ _.file = ".env"
 # gcloud needs a modern Python; use the mise-managed one on PATH.
 CLOUDSDK_PYTHON = "python3"
 GCP_PROJECT = "berlinhack26ber-4013"
-GCP_REGION = "europe-west3"
+GCP_REGION = "europe-west4"
 
 [tasks.setup]
 description = "Install all dependencies and start ClickHouse"
