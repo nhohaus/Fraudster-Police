@@ -98,6 +98,19 @@ class _RateLimiter:
             time.sleep(delay)
 
 
+_SHARED: dict[str, tuple[_RateLimiter, threading.Semaphore]] = {}
+_SHARED_LOCK = threading.Lock()
+
+
+def _shared_limits(dataset: str) -> tuple[_RateLimiter, threading.Semaphore]:
+    """One rate limiter and one concurrency semaphore per dataset for the whole process: every PbcClient (the
+    job's, the evidence reader's, the hard-link parser's, the case page's) counts against the same 60/min, 4 at once."""
+    with _SHARED_LOCK:
+        if dataset not in _SHARED:
+            _SHARED[dataset] = (_RateLimiter(MIN_INTERVAL_S), threading.Semaphore(MAX_CONCURRENT))
+        return _SHARED[dataset]
+
+
 class PbcClient:
     def __init__(self, dataset: str | None = None, token: str | None = None, dry_run: bool = False):
         s = settings()
@@ -112,8 +125,7 @@ class PbcClient:
         self.pbc_dir.mkdir(parents=True, exist_ok=True)
         self.doc_dir.mkdir(parents=True, exist_ok=True)
         self.spend_log = self.root / "spend.jsonl"
-        self._limiter = _RateLimiter(MIN_INTERVAL_S)
-        self._sem = threading.Semaphore(MAX_CONCURRENT)
+        self._limiter, self._sem = _shared_limits(self.dataset)
         self._lock = threading.Lock()
         self._ch = None
         if s.pbc_cache_clickhouse:
@@ -276,12 +288,12 @@ class PbcClient:
         if target.exists():
             return target
         target_dir.mkdir(parents=True, exist_ok=True)
-        for attempt in range(6):
+        for attempt in range(10):  # downloads are free but rate-limited: be patient rather than lose the lead
             with self._sem:
                 self._limiter.wait()
                 r = self._http.get(document["download_path"])
             if r.status_code == 429:
-                time.sleep(float(r.headers.get("Retry-After", "5")))
+                time.sleep(float(r.headers.get("Retry-After", "5")) + attempt)
                 continue
             if r.status_code in (502, 503, 504):
                 time.sleep(min(2**attempt, 30))

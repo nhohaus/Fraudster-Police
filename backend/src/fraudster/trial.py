@@ -194,22 +194,13 @@ def _argue_model() -> str:
     s = settings()
     return s.trial_argue_model or s.gemini_fast_model
 def _ask(system: str, prompt: str, schema: type[BaseModel], model: str | None = None) -> dict:
-    """One structured Gemini call on the shared client, retried once. Never create or drop clients here: a
-    discarded client closes the connection pool the shared one uses (seen as "client has been closed")."""
+    """One structured Gemini call on the shared client, with retries and backoff (llm.call)."""
     from google.genai import types
 
-    from .llm import gemini
+    from .llm import call
     cfg = types.GenerateContentConfig(system_instruction=system, response_mime_type="application/json",
                                       response_schema=schema, temperature=0.2)
-    for attempt in (1, 2):
-        try:
-            res = gemini().models.generate_content(model=model or settings().gemini_model, contents=prompt, config=cfg)
-            return json.loads(res.text or "{}")
-        except Exception:
-            if attempt == 2:
-                raise
-            time.sleep(3)
-    return {}
+    return json.loads(call(model or settings().gemini_model, prompt, cfg).text or "{}")
 
 
 def misstated(a: dict) -> bool:
@@ -273,19 +264,19 @@ def run(dataset: str, run_id: str, lead: dict, a: dict, rounds: int = 1) -> dict
 
 
 def decide(prosecution: list[dict], defense: list[dict], j: dict, docs: set[str], candidate_ids: set[str]) -> dict:
-    """Apply the judge's rulings in code: suggested only if no innocent explanation is supported by a document
-    (a 'supported' ruling without a real document id falls back to unsupported; a skipped one survives)."""
+    """Apply the judge's rulings in code, failing closed: an innocent explanation is out only when the judge calls it
+    unsupported speculation, or contradicted AND cites a real document for that. A 'supported' ruling survives even
+    without a document (absences such as "no benefit" or "the policy allows it" often have nothing to cite); a
+    'contradicted' ruling without a real document survives too; a skipped one survives."""
     rulings = {int(r.get("index", -1)): r for r in j.get("rulings", [])}
     out, surviving = [], []
     for i, e in enumerate(defense):
         r = rulings.get(i, {})
         cited = _keep_docs(r.get("document_ids"), docs)
-        # Survives when a real document supports it, or when the judge skipped it (no ruling = not tested).
         status = r.get("status") or "missing"
-        survives = status == "missing" or (status == "supported" and bool(cited))
+        survives = status in ("missing", "supported") or (status == "contradicted" and not cited)
         out.append({"kind": e["kind"], "explanation": e["explanation"], "plausibility": e["plausibility"],
-                    "would_rule_out": e["would_rule_out"], "status": status if status != "supported" or cited else "unsupported",
-                    "ruled_out": not survives,
+                    "would_rule_out": e["would_rule_out"], "status": status, "ruled_out": not survives,
                     "ruling": r.get("ruling", "") if r else "the judge gave no ruling",
                     "document_ids": cited})
         if survives:

@@ -4,7 +4,9 @@
     generate("Summarise this invoice", files=[path])
 """
 
+import random
 import threading
+import time
 from pathlib import Path
 
 from google import genai
@@ -31,13 +33,34 @@ def gemini() -> genai.Client:
     return _client
 
 
+TIMEOUT_MS = 180_000   # one Gemini call; a hung call must not block a worker for ever
+RETRIES = 4
+
+
+def call(model: str, contents, config: types.GenerateContentConfig):
+    """generate_content with retries and backoff on rate limits, overload, timeouts and dropped connections."""
+    for attempt in range(RETRIES):
+        try:
+            return gemini().models.generate_content(model=model, contents=contents, config=config)
+        except Exception as e:
+            text = f"{type(e).__name__} {e}".lower()
+            transient = any(k in text for k in ("429", "resource_exhausted", "rate", "quota", "503", "500", "502", "504",
+                                                 "unavailable", "overloaded", "deadline", "timeout", "timed out",
+                                                 "connection", "reset", "closed", "internal"))
+            if not transient or attempt == RETRIES - 1:
+                raise
+            time.sleep(min(60, 4 * 2**attempt) + random.uniform(0, 2))
+    raise RuntimeError("unreachable")
+
+
 def new_client() -> genai.Client:
     """Build a client. Use gemini() (one shared client per process): discarding extra clients closes the shared
     connection pool under other threads."""
     s = settings()
+    opts = types.HttpOptions(timeout=TIMEOUT_MS)
     if s.gemini_use_vertex:
-        return genai.Client(vertexai=True, project=s.gcp_project, location=s.gemini_location)
-    return genai.Client(api_key=s.gemini_api_key)
+        return genai.Client(vertexai=True, project=s.gcp_project, location=s.gemini_location, http_options=opts)
+    return genai.Client(api_key=s.gemini_api_key, http_options=opts)
 
 
 def file_part(path: Path) -> types.Part:
@@ -55,8 +78,7 @@ def generate(prompt: str, files: list[Path] | None = None, model: str | None = N
     if schema is not None:
         cfg.response_mime_type = "application/json"
         cfg.response_schema = schema
-    res = gemini().models.generate_content(
-        model=model or settings().gemini_model, contents=[types.Content(role="user", parts=parts)], config=cfg)
+    res = call(model or settings().gemini_model, [types.Content(role="user", parts=parts)], cfg)
     return res.text or ""
 
 

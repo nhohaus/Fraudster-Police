@@ -1,4 +1,12 @@
+import pytest
+
 from fraudster import autorun
+
+
+@pytest.fixture(autouse=True)
+def _rules_without_trial(monkeypatch):
+    """These tests check the verdict rules; the trial gate has its own tests (trial off here)."""
+    monkeypatch.setattr(autorun.settings(), "trial_enabled", False)
 
 
 def _lead(name, pid, conf, rec="accuse", money=True):
@@ -12,7 +20,7 @@ def _lead(name, pid, conf, rec="accuse", money=True):
 def test_same_person_equal_confidence_merges_without_crash(monkeypatch):
     inserted = []
     monkeypatch.setattr(autorun, "client", lambda d: type("C", (), {"insert": lambda self, t, rows, column_names: inserted.extend(rows)})())
-    monkeypatch.setattr(autorun, "query_dicts", lambda d, sql, params=None: [
+    monkeypatch.setattr(autorun, "query_dicts", lambda d, sql, params=None: [] if "run_leads" in sql else [
         {"entry_number": t, "preparer_id": "p-1", "approver_id": ""} for t in (params or {}).get("t", [])])
     counts = autorun._conclude("practice", "r", "j", [_lead("Ann", "p-1", 0.9), _lead("Ann", "p-1", 0.9)])
     assert counts == {"suggested": 1, "review": 0, "dismissed": 0}
@@ -56,7 +64,26 @@ def test_approver_alone_is_not_an_act_but_approval_under_another_id_is():
     assert autorun._verdict(a)[0] == "dismissed"
     a["links"] = [{"link_type": "SELF_APPROVAL_RECORDED", "strength": "soft", "person_hint": "Kofi (p-197)",
                    "detail": "", "document_ids": ["d"]}]
+    assert not autorun._acted(a)[0]  # keying + self-approval is processing: it needs the money tied to him
+    a["links"].append({"link_type": "HOLDER_IS_HOUSEHOLD", "strength": "hard", "person_hint": "Kofi (p-197)",
+                       "detail": "payee account held by his spouse", "document_ids": ["d-holder"]})
     assert autorun._acted(a)[0]
+    a["links"] = [{"link_type": "APPROVAL_SET_BY_OTHER", "strength": "hard", "person_hint": "Kofi (p-197)",
+                   "detail": "approval recorded under the id of p-2", "document_ids": ["d"]}]
+    assert autorun._acted(a)[0]  # impersonating an approver is never routine
+
+
+def test_processor_routine_act_counts_only_with_the_money_tied_to_them():
+    a = _lead("Pat", "p-8", 0.9)["assessment"]
+    a.update(entry_actors=[], processors=["p-8"], links=[
+        {"link_type": "RECORD_CREATED_BY", "strength": "hard", "person_hint": "Pat (p-8)", "document_ids": ["d-ch"]}])
+    assert not autorun._acted(a)[0]  # HR / payroll create records every day
+    a["links"].append({"link_type": "ACCOUNT_FIRST_PAID_FOR_OTHER", "strength": "hard", "person_hint": "Pat (p-8)",
+                       "document_ids": ["d-setup"]})
+    assert autorun._acted(a)[0]
+    a["processors"] = []
+    a["links"] = a["links"][:1]
+    assert autorun._acted(a)[0]  # not a processor: creating the record is their own act
 
 
 def test_change_history_actor_replaces_the_impersonated_approver(monkeypatch):
@@ -157,9 +184,12 @@ def test_plan_document_actor_reuses_held_entries_and_stays_in_first_tier():
     assert [(lead["lead_id"], lead["entries"]) for lead in plan] == [("p-9", ["H-1", "H-2"]), ("New", ["N-1"])]
 
 
+INSTRUCTED = {"link_type": "INSTRUCTION_BY", "strength": "soft", "person_hint": "Omar (p-53)", "document_ids": ["doc-mail"]}
+
+
 def _misstated(**over):
     a = {"responsible_name": "Omar", "responsible_person_id": "p-53", "confidence": 0.85, "recommendation": "accuse",
-         "scheme_kind": "books_misstated", "target_rules": ["R12c"], "entry_actors": [], "links": [],
+         "scheme_kind": "books_misstated", "target_rules": ["R12c"], "entry_actors": [], "links": [INSTRUCTED],
          "knowledge": {"met": True, "document_ids": ["doc-mail"]}, "benefit": {"met": False},
          "motive": {"met": True, "document_ids": ["doc-incentive"]}, "concealment": {"met": True},
          "transaction_ids": ["GJ-1"], "reasoning": "x" * 80}
@@ -170,7 +200,8 @@ def _misstated(**over):
 def test_books_misstated_needs_no_money_tie_but_act_motive_and_reversal():
     a = _misstated(entry_actors=["p-53"])
     assert autorun._verdict(a)[0] == "suggested"
-    assert autorun._verdict(_misstated())[0] == "review"  # booked by someone else, no act link: not shown acting
+    assert autorun._verdict(_misstated(links=[]))[0] == "review"  # no document act: not shown acting
+    assert autorun._verdict(_misstated(links=[], entry_actors=["p-53"]))[0] == "review"  # booking alone is routine
     verdict, reason = autorun._verdict(_misstated(entry_actors=["p-53"], motive={"met": True, "document_ids": []}))
     assert verdict == "review" and "target" in reason
     verdict, reason = autorun._verdict(_misstated(entry_actors=["p-53"], concealment={"met": False}))
@@ -195,7 +226,11 @@ def test_two_responsible_people_become_two_cases_each_needing_their_own_act(monk
     lead["assessment"]["links"] = [{"link_type": "BANK_DETAILS_CHANGED_BY", "strength": "hard", "person_hint": "Ben (p-2)",
                                     "document_ids": ["doc-b"]},
                                    {"link_type": "SELF_APPROVAL_RECORDED", "strength": "soft", "person_hint": "Ann (p-1)",
-                                    "document_ids": ["doc-a"]}]
+                                    "document_ids": ["doc-a"]},
+                                   {"link_type": "ACCOUNT_FIRST_PAID_FOR_OTHER", "strength": "hard", "person_hint": "Ann (p-1)",
+                                    "document_ids": ["doc-setup"]},
+                                   {"link_type": "HOLDER_IS_HOUSEHOLD", "strength": "hard", "person_hint": "Ben (p-2)",
+                                    "document_ids": ["doc-holder"]}]
     counts = autorun._conclude("practice", "r", "j", [lead])
     by = {row[7]: row[6] for row in inserted}
     assert by == {"p-1": "suggested", "p-2": "suggested", "p-3": "review"} and counts["suggested"] == 2
@@ -206,14 +241,79 @@ def test_untried_co_person_is_not_suggested_while_the_trial_is_on():
     a["also_responsible"] = [{"name": "Ben", "person_id": "p-2", "act": "x", "document_ids": ["doc-b"]}]
     a["links"] = [{"link_type": "BANK_DETAILS_CHANGED_BY", "strength": "hard", "person_hint": "Ben (p-2)", "document_ids": ["doc-b"]}]
     ben = autorun.persons(a)[1]
-    ben["needs_trial"] = True
-    assert autorun._verdict(ben)[0] == "review"
+    assert autorun._verdict(ben, require_trial=True)[0] == "review"
 
 
 def test_misstatement_motive_from_the_incentive_statement():
     link = {"strength": "hard", "person_hint": "Omar (p-53)", "document_ids": ["doc-inc"]}
-    a = _misstated(entry_actors=["p-53"], motive={"met": False}, links=[{**link, "link_type": "TARGET_MET_BY_LATER_CREDITED"}])
+    a = _misstated(entry_actors=["p-53"], motive={"met": False}, links=[INSTRUCTED, {**link, "link_type": "TARGET_MET_BY_LATER_CREDITED"}])
     assert autorun._verdict(a)[0] == "suggested"
     a = _misstated(entry_actors=["p-53"], links=[{**link, "link_type": "TARGET_MISSED_ANYWAY", "strength": "soft"}])
     verdict, reason = autorun._verdict(a)
     assert verdict == "review" and "missed" in reason
+
+
+def test_co_person_inherits_no_benefit_confidence_or_recommendation():
+    a = _lead("Ann", "p-1", 0.95)["assessment"]
+    a["also_responsible"] = [{"name": "Ben", "person_id": "p-2", "act": "changed the bank details", "document_ids": ["doc-b"]}]
+    a["links"] = [{"link_type": "BANK_DETAILS_CHANGED_BY", "strength": "hard", "person_hint": "Ben (p-2)", "document_ids": ["doc-b"]}]
+    ben = autorun.persons(a)[1]
+    assert ben["benefit"]["met"] is False and ben["confidence"] == 0 and ben["recommendation"] == "request_more"
+    assert autorun._verdict(ben)[0] == "review"
+
+
+def test_conclude_never_mutates_live_results_and_keeps_the_strongest_case_across_jobs(monkeypatch):
+    inserted = []
+    monkeypatch.setattr(autorun, "client", lambda d: type("C", (), {"insert": lambda self, t, rows, column_names: inserted.extend(rows)})())
+    strong = _lead("Ann", "p-1", 0.95)
+    strong["assessment"]["links"] = [
+        {"link_type": "SELF_APPROVAL_RECORDED", "strength": "soft", "person_hint": "Ann (p-1)", "document_ids": ["d"]},
+        {"link_type": "ACCOUNT_FIRST_PAID_FOR_OTHER", "strength": "hard", "person_hint": "Ann (p-1)", "document_ids": ["d2"]}]
+    import json
+    monkeypatch.setattr(autorun, "query_dicts", lambda d, sql, params=None: (
+        [{"job_id": "job-1", "result": json.dumps(strong)}] if "run_leads" in sql else
+        [{"entry_number": t, "preparer_id": "p-1", "approver_id": ""} for t in (params or {}).get("t", [])]))
+    weak = _lead("Ann", "p-1", 0.4, rec="request_more")  # a later job finds less about the same person
+    before = json.dumps(weak, sort_keys=True)
+    autorun._conclude("practice", "r", "job-2", [weak])
+    autorun._conclude("practice", "r", "job-2", [weak])
+    assert json.dumps(weak, sort_keys=True) == before  # pooling never touches the live result
+    last = inserted[-1]
+    assert last[1] == "job-1" and last[6] == "suggested"  # the earlier job's stronger case is kept
+    assert json.loads(last[11]).get("also_via") == ["Lead 0.4"]  # pooled once per pass, not growing
+
+
+class _CapJob:
+    dataset, run_id = "practice", "r"
+
+    def __init__(self):
+        self.events, self.cap_reached = [], False
+
+    def event(self, text):
+        self.events.append(text)
+
+    def reserve(self, n=1):
+        return True
+
+
+def test_unit_cap_stops_requests_without_failing_the_lead(monkeypatch):
+    from fraudster.pbc_client import BudgetExceeded
+
+    class Capped:
+        def cached(self, tx):
+            return None
+
+        def fetch(self, ids):
+            raise BudgetExceeded("would exceed the cap")
+    monkeypatch.setattr(autorun.runs, "requested", lambda d, r: set())
+    job = _CapJob()
+    assert autorun._request(job, Capped(), "GJ-1") is False
+    assert autorun._request(job, Capped(), "GJ-2") is False
+    assert job.cap_reached and len([e for e in job.events if "Unit cap" in e]) == 1
+
+
+def test_failed_reading_does_not_lose_the_lead(monkeypatch):
+    monkeypatch.setattr(autorun.evidence, "extract", lambda d, tx: (_ for _ in ()).throw(RuntimeError("429 quota")))
+    job = _CapJob()
+    autorun._read(job, "Lead", "GJ-1")  # no exception
+    assert "reading GJ-1 failed" in job.events[0]

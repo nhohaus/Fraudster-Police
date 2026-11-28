@@ -19,10 +19,9 @@ from pathlib import Path
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from . import hard_links
+from . import hard_links, llm
 from .config import settings
 from .db import client, query_dicts
-from .llm import gemini
 from .pbc_client import PbcClient
 
 DDL = """CREATE TABLE IF NOT EXISTS doc_facts (
@@ -117,12 +116,10 @@ def extract(dataset: str, tx: str, refresh: bool = False) -> dict | None:
     model = s.gemini_fast_model
     prompt = (f"Ledger entry {tx}: {context}\n\nRead every document below and fill the schema. "
               f"Unavailable or partial originals: {json.dumps(payload.get('unavailable', []))}")
-    res = gemini().models.generate_content(
-        model=model,
-        contents=[types.Content(role="user", parts=[*_parts(c, payload["documents"]), types.Part.from_text(text=prompt)])],
-        config=types.GenerateContentConfig(system_instruction=SYSTEM, response_mime_type="application/json",
-                                           response_schema=EntryFacts, temperature=0),
-    )
+    res = llm.call(model,
+                   [types.Content(role="user", parts=[*_parts(c, payload["documents"]), types.Part.from_text(text=prompt)])],
+                   types.GenerateContentConfig(system_instruction=SYSTEM, response_mime_type="application/json",
+                                               response_schema=EntryFacts, temperature=0))
     facts = json.loads(res.text or "{}")
     known = {d["document_id"] for d in payload["documents"]}
     facts["facts"] = [f for f in facts.get("facts", []) if f.get("document_id") in known]  # drop invented ids
