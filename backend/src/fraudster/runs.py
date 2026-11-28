@@ -146,7 +146,7 @@ def list_runs(dataset: str, include_archived: bool = False, run_id: str | None =
                    FROM run_accusations WHERE {NOT_WITHDRAWN} GROUP BY run_id) a ON a.run_id = r.run_id
         WHERE ({inc:UInt8} = 1 OR r.archived = 0) AND ({rid:String} = '' OR r.run_id = {rid:String})
         ORDER BY r.run_id = 'baseline', r.created_at DESC
-    """, {"inc": int(include_archived), "rid": run_id or ""})
+    """.replace("{NOT_WITHDRAWN}", NOT_WITHDRAWN), {"inc": int(include_archived), "rid": run_id or ""})
 
 
 def requested(dataset: str, run_id: str) -> set[str]:
