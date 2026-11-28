@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { get } from './api'
-import EntryPanel from './EntryPanel'
+import EntryDrawer from './EntryPanel'
+import { money, sourceLabel } from './format'
 
 type Hit = { entry_number: string; date: string; src: string; doc: string; memo_text: string; amount: string; prep: string; appr: string }
 
@@ -17,24 +18,22 @@ export default function Ledger({ onSpent }: { onSpent: () => void }) {
   }, [q])
 
   return (
-    <main>
-      <section>
-        <input placeholder="Search memo, document no., person, entry…" value={q} onChange={e => setQ(e.target.value)} />
-        <p className="muted">{q.length < 2 ? `Latest ${hits.length} entries. Type 2+ characters to search.` : `${hits.length} matches`}</p>
-        {err && <p className="muted">{err}</p>}
-        <table>
-          <tbody>
-            {hits.map(h => (
-              <tr key={h.entry_number} className={`click ${entry === h.entry_number ? 'sel' : ''}`} onClick={() => setEntry(h.entry_number)}>
-                <td>{h.entry_number}<div className="muted">{h.date} · {h.src}</div></td>
-                <td>{h.memo_text}<div className="muted">{h.prep} → {h.appr}</div></td>
-                <td className="num">{Number(h.amount).toLocaleString()}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
-      <section>{entry ? <EntryPanel entry={entry} onSpent={onSpent} /> : <p className="muted">Pick a ledger entry.</p>}</section>
-    </main>
+    <div className="ledger">
+      <input className="search" placeholder="Search the ledger: memo, supplier, document number, person or entry…" value={q} onChange={e => setQ(e.target.value)} autoFocus />
+      <p className="hint">{q.length < 2 ? `Latest ${hits.length} entries.` : `${hits.length} matches.`} Click an entry for its lines and documents.</p>
+      {err && <div className="notice">{err}</div>}
+      <table>
+        <tbody>
+          {hits.map(h => (
+            <tr key={h.entry_number} onClick={() => setEntry(h.entry_number)}>
+              <td style={{ width: 160 }}><div style={{ fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 12 }}>{h.entry_number}</div><div className="muted">{h.date}</div></td>
+              <td><div>{h.memo_text}</div><div className="muted">{sourceLabel(h.src)} · keyed by {h.prep || '—'}{h.appr && ` · approved by ${h.appr}`}</div></td>
+              <td className="num">{money(h.amount)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {entry && <EntryDrawer entry={entry} onClose={() => setEntry(null)} onSpent={onSpent} />}
+    </div>
   )
 }

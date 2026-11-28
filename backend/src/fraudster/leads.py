@@ -47,13 +47,14 @@ def _signals_for(d: str, where: str, params: dict) -> list[dict]:
         SELECT s.entry_number AS entry_number, s.rule AS rule, c.title AS title, c.weight AS weight,
                c.innocent AS innocent, s.detail AS detail, s.role AS role,
                es.score AS entry_score, es.posting_date AS date, es.source AS source, es.amount AS amount,
-               es.memo AS memo, es.harmless_hint AS harmless_hint
+               es.memo AS memo, es.harmless_hint AS harmless_hint,
+               uniqExact(s.entry_number) OVER (PARTITION BY s.rule) AS rule_hits
         FROM ({where}) s
         JOIN rule_catalog c ON c.rule = s.rule
         LEFT JOIN entry_scores es ON es.entry_number = s.entry_number
-        ORDER BY c.weight DESC, es.score DESC, s.entry_number
-        LIMIT 300
-    """, params)
+        ORDER BY c.weight DESC, s.rule, es.score DESC, s.entry_number
+        LIMIT 25 BY s.rule
+    """, params)  # every rule, up to 25 example entries each; rule_hits = true count
 
 
 @router.get("/case/person/{person_id}")
