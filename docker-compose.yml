@@ -19,5 +19,18 @@ services:
       interval: 5s
       retries: 20
 
+  app:
+    profiles: ["app"]   # docker compose --profile app up -d --build
+    build: .
+    ports: ["8000:8000"]
+    env_file: .env
+    environment:
+      CLICKHOUSE_URL: http://clickhouse:8123
+    volumes:
+      - ./data:/app/data
+      - ./cache:/app/cache
+    depends_on:
+      clickhouse: { condition: service_healthy }
+
 volumes:
   clickhouse-data:

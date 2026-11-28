@@ -1,0 +1,66 @@
+# Fraudster Police
+
+An AI investigation tool for the **Audit Clue** challenge (Cortea track, Big Berlin Hack): follow the money,
+find who cooked the books, and prove it from the records. Challenge notes are in [CHALLENGE.md](CHALLENGE.md).
+
+**Stack:** ClickHouse (ledger analytics) · Gemini (document understanding + reasoning) ·
+Gradium (voice Q&A over a case) · Aikido (security scanning) · FastAPI · React/Vite · mise.
+
+## Quick start
+
+```bash
+brew install mise          # once; then activate mise in your shell (see mise docs)
+mise trust && mise install # Python 3.12, Node 22, uv
+cp .env.example .env       # paste the team token (+ Gemini / Gradium keys)
+mise run setup             # Python + npm deps, starts ClickHouse in Docker
+mise run download          # free ledger + records zip for practice
+mise run load              # load them into ClickHouse
+mise run dev               # API on :8000, UI on http://localhost:5173
+```
+
+For the Final: `DATASET=final mise run download && DATASET=final mise run load`, and set `DATASET=final` in `.env`.
+
+## Tasks
+
+| Task | What it does |
+| --- | --- |
+| `mise run dev` | Backend (hot reload) + frontend dev server |
+| `mise run serve` | Production-style: builds the UI, backend serves everything on :8000 |
+| `mise run test` / `mise run lint` | Backend tests / ruff |
+| `mise run usage` | Our metered units (free call) |
+
+`mise tasks` lists everything.
+
+## Spending units: read this first
+
+Every transaction ID we request costs **1 metered unit, every time**, and the Final is scored on units.
+**Only ever request documents through `fraudster.pbc_client`** (or the UI button, which uses it). It:
+
+- caches every response in `cache/<dataset>/pbc/` and **commits it to git**, so pull before requesting and
+  push after, and nobody on the team pays for the same ID twice;
+- requests one ID per call, which keeps the entry → document link (batch responses don't say which document
+  belongs to which ID, and batching saves no units);
+- uses a deterministic `Idempotency-Key`, so retries and teammate replays are free;
+- respects 60 req/min and 4 concurrent, and stops at a hard budget (`UNIT_BUDGET_FINAL`, default 400).
+
+```bash
+uv run --project backend python -m fraudster.pbc_client GJ-2025-0008743 --dry-run   # what would it cost?
+uv run --project backend python -m fraudster.pbc_client GJ-2025-0008743 --download  # spend + fetch files
+```
+
+## Layout
+
+```
+backend/src/fraudster/   config, download, load (ClickHouse), pbc_client (metered), app (FastAPI)
+backend/tests/
+frontend/                React + Vite UI (proxies /api to :8000 in dev)
+data/<dataset>/          free downloads (git-ignored, `mise run download`)
+cache/<dataset>/pbc/     metered responses (committed!)
+```
+
+## Running for the demo / deploying
+
+The demo runs on one laptop: `mise run serve` (or everything in Docker:
+`docker compose --profile app up -d --build`, then open http://localhost:8000).
+To share a hosted instance, the same image runs on any container host (Fly.io, Cloud Run, a VM) with
+`CLICKHOUSE_URL` pointing at ClickHouse Cloud and `.env` values set as secrets. Never bake the token into the image.
