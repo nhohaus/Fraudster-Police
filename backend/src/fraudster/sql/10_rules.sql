@@ -113,19 +113,29 @@ INSERT INTO signals_rules
 SELECT entry_number, 'R10a', '', '', concat('employee ', employee_no, ' not in staff directory (', period, ')')
 FROM payroll WHERE employee_id = '';
 
--- R10b paid after the final pay.
+-- R10b paid after the final pay. Memo suffixes ("final pay", "severance") are typed text, so they must not
+-- hide anything: every payslip after the first final pay counts, except one severance payment.
 INSERT INTO signals_rules
-SELECT p.entry_number, 'R10b', '', p.employee_id, concat('paid for ', p.period, ' after final pay in ', f.final_period)
-FROM payroll p
+SELECT p.entry_number, 'R10b', '', p.employee_id,
+       concat(p.pay_type, ' payslip for ', p.period, ' after final pay in ', f.final_period)
+FROM (SELECT *, row_number() OVER (PARTITION BY employee_no, pay_type ORDER BY period) AS nth FROM payroll) p
 JOIN (SELECT employee_no, min(period) AS final_period FROM payroll WHERE pay_type = 'final' GROUP BY employee_no) f
     USING employee_no
-WHERE p.period > f.final_period AND p.pay_type = 'regular';
+WHERE p.period > f.final_period AND NOT (p.pay_type = 'severance' AND p.nth = 1);
 
--- R10c two regular payslips for the same employee in one month.
+-- R10c two payslips for the same employee in one month (any label; a final pay plus one severance excepted).
 INSERT INTO signals_rules
-SELECT entry_number, 'R10c', '', employee_id, concat(toString(n), ' regular payslips for ', period)
-FROM (SELECT *, count() OVER (PARTITION BY employee_no, period) AS n FROM payroll WHERE pay_type = 'regular')
-WHERE n > 1;
+SELECT entry_number, 'R10c', '', employee_id, concat(toString(n), ' payslips for ', period, ' (', labels, ')')
+FROM (SELECT *, count() OVER w AS n, countIf(pay_type != 'severance') OVER w AS n_pay,
+             arrayStringConcat(groupArray(pay_type) OVER w, ', ') AS labels
+      FROM payroll WINDOW w AS (PARTITION BY employee_no, period))
+WHERE n_pay > 1;
+
+-- R10e more than one "final pay" for the same employee.
+INSERT INTO signals_rules
+SELECT entry_number, 'R10e', '', employee_id, concat('final pay number ', toString(nth), ' (', period, ')')
+FROM (SELECT *, row_number() OVER (PARTITION BY employee_no ORDER BY period) AS nth FROM payroll WHERE pay_type = 'final')
+WHERE nth > 1;
 
 -- R10d on payroll without a manager.
 INSERT INTO signals_rules

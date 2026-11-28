@@ -68,15 +68,30 @@ WHERE h.moved > 3 * h.typical AND h.typical > 0 AND j.entry_number != 'GJ-2025-0
 CREATE OR REPLACE TABLE signals ENGINE = MergeTree ORDER BY (rule, entry_number) AS
 SELECT * FROM signals_rules UNION ALL SELECT * FROM signals_anomalies;
 
+-- Reversals the ledger itself confirms (see harmless_hints).
+CREATE OR REPLACE TABLE verified_reversals ENGINE = MergeTree ORDER BY entry_number AS
+SELECT r.entry_number AS entry_number, o.entry_number AS original
+FROM (SELECT *, regexpExtract(memo, '^Reversal of (GJ-\\d{4}-\\d+)', 1) AS orig FROM manual_journals
+      WHERE startsWith(memo, 'Reversal of GJ')) r
+JOIN manual_journals o ON o.entry_number = r.orig
+WHERE startsWith(o.memo, 'Accrual - ') AND abs(o.amount - r.amount) < 0.01
+  AND o.account_set = r.account_set AND o.posting_date <= r.posting_date;
+
 -- Already-caught look-alikes: voided duplicates, keying corrections, repaid overclaims, reversed accruals.
 CREATE OR REPLACE TABLE harmless_hints ENGINE = MergeTree ORDER BY entry_number AS
 SELECT DISTINCT entry_number, hint FROM (
-    -- void / correction entries and the invoices they undo
-    SELECT entry_number, concat(kind, ' of ', supplier_name, ' ', invoice_no) AS hint FROM ap_invoices WHERE kind != 'invoice'
+    -- void / correction entries and the invoices they undo. Only trusted when the ledger backs the memo up:
+    -- posted on or after the invoice, and a void must be for the same amount (a correction may change it).
+    SELECT v.entry_number, concat(v.kind, ' of ', v.supplier_name, ' ', v.invoice_no) AS hint
+    FROM ap_invoices v JOIN (SELECT * FROM ap_invoices WHERE kind = 'invoice') i
+        ON i.supplier_name = v.supplier_name AND i.invoice_no = v.invoice_no
+    WHERE v.kind != 'invoice' AND v.posting_date >= i.posting_date
+      AND (v.kind = 'correction' OR abs(v.amount - i.amount) < 0.01)
     UNION ALL
     SELECT i.entry_number, concat('later ', v.kind, ' entry ', v.entry_number) FROM ap_invoices i
     JOIN (SELECT * FROM ap_invoices WHERE kind != 'invoice') v ON v.supplier_name = i.supplier_name AND v.invoice_no = i.invoice_no
-    WHERE i.kind = 'invoice'
+    WHERE i.kind = 'invoice' AND v.posting_date >= i.posting_date
+      AND (v.kind = 'correction' OR abs(v.amount - i.amount) < 0.01)
     UNION ALL
     -- expense claims repaid later, and the repayment itself
     SELECT c.entry_number, concat('overclaim repaid in ', r.entry_number) FROM expense_claims c
@@ -84,11 +99,11 @@ SELECT DISTINCT entry_number, hint FROM (
     UNION ALL
     SELECT entry_number, concat('repayment of ', claim_no) FROM expense_claims WHERE is_repayment
     UNION ALL
-    -- accruals and their reversals
-    SELECT entry_number, 'accrual reversal' FROM manual_journals WHERE startsWith(memo, 'Reversal of GJ')
+    -- accruals and their reversals. A memo saying "Reversal of GJ-..." is not enough (anyone can type it):
+    -- the named entry must exist, be an accrual, carry the same amount on the same accounts, and come first.
+    SELECT r.entry_number, 'accrual reversal' FROM verified_reversals r
     UNION ALL
-    SELECT regexpExtract(memo, '^Reversal of (GJ-\\d{4}-\\d+)', 1), concat('reversed by ', entry_number)
-    FROM manual_journals WHERE startsWith(memo, 'Reversal of GJ')
+    SELECT r.original, concat('reversed by ', r.entry_number) FROM verified_reversals r
     UNION ALL
     -- refund of a duplicate payment received back
     SELECT entry_number, 'refund of duplicate payment' FROM receipts WHERE startsWith(memo, 'Refund - '));
