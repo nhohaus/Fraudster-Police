@@ -1,0 +1,11 @@
+# Files Cloud Build should NOT upload (gcloud run deploy --source)
+.git
+.gitignore
+.env
+.env.*
+**/node_modules
+**/.venv
+frontend/dist
+data/
+cache/
+**/__pycache__

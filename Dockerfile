@@ -12,7 +12,6 @@ WORKDIR /app
 COPY backend/ backend/
 RUN uv sync --project backend --no-dev --frozen || uv sync --project backend --no-dev
 COPY --from=web /web/dist frontend/dist
-COPY data/openapi.json data/openapi.json
 ENV CLICKHOUSE_URL=http://clickhouse:8123 \
     UV_NO_SYNC=1 \
     PORT=8000
