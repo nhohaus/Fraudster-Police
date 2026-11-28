@@ -6,19 +6,14 @@
 set -euo pipefail
 : "${GCP_PROJECT:?set GCP_PROJECT}"
 REGION="${GCP_REGION:-europe-west3}"
-SA="fraudster-run@${GCP_PROJECT}.iam.gserviceaccount.com"
+# Hackathon accounts cannot edit project IAM, so we run as the default Compute SA (has Editor,
+# which covers Vertex AI) and grant it access to our secrets only.
+PROJECT_NUMBER="$(gcloud projects describe "$GCP_PROJECT" --format='value(projectNumber)')"
+SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
 
 gcloud config set project "$GCP_PROJECT"
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
   secretmanager.googleapis.com iamcredentials.googleapis.com aiplatform.googleapis.com
-
-gcloud iam service-accounts describe "$SA" >/dev/null 2>&1 || \
-  gcloud iam service-accounts create fraudster-run --display-name "Fraudster Police (Cloud Run)"
-
-# Gemini via Vertex AI: let the Cloud Run service account call models in this project.
-gcloud projects add-iam-policy-binding "$GCP_PROJECT" --member "serviceAccount:$SA" \
-  --role roles/aiplatform.user --condition=None >/dev/null
-echo "granted roles/aiplatform.user to $SA"
 
 # Secrets from .env -> Secret Manager (new version on every run).
 set -a; source .env; set +a

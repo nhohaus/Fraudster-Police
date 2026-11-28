@@ -5,7 +5,10 @@ set -euo pipefail
 : "${GCP_PROJECT:?set GCP_PROJECT}"
 REGION="${GCP_REGION:-europe-west3}"
 DATASET="${DATASET:-practice}"
-SA="fraudster-run@${GCP_PROJECT}.iam.gserviceaccount.com"
+# Hackathon accounts cannot edit project IAM, so we run as the default Compute SA (has Editor,
+# which covers Vertex AI) and grant it access to our secrets only.
+PROJECT_NUMBER="$(gcloud projects describe "$GCP_PROJECT" --format='value(projectNumber)')"
+SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
 
 secrets="AUDIT_CLUE_TOKEN=fraudster-audit-token:latest,CLICKHOUSE_URL=fraudster-clickhouse-url:latest,APP_PASSWORD=fraudster-app-password:latest"
 for opt in "GEMINI_API_KEY=fraudster-gemini-key" "GRADIUM_API_KEY=fraudster-gradium-key"; do
