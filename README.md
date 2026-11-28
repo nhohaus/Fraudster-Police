@@ -11,7 +11,8 @@ Gradium (voice Q&A over a case) · Aikido (security scanning) · FastAPI · Reac
 ```bash
 brew install mise          # once; then activate mise in your shell (see mise docs)
 mise trust && mise install # Python 3.12, Node 22, uv
-cp .env.example .env       # paste the team token (+ Gemini / Gradium keys)
+cp .env.example .env       # paste the team token + CLICKHOUSE_PASSWORD (team 1Password)
+mise exec -- gcloud auth login && mise exec -- gcloud auth application-default login  # Gemini via Vertex
 mise run setup             # Python + npm deps, starts ClickHouse in Docker
 mise run download          # free ledger + records zip for practice
 mise run load              # load them into ClickHouse
@@ -59,6 +60,13 @@ cache/<dataset>/pbc/     metered responses (committed!)
 ```
 
 ## Running for the demo / deploying
+
+**Hosted (team + judges):** https://fraudster-police-1050753897745.europe-west4.run.app
+(user `auditor`, password = `APP_PASSWORD` from the team 1Password). Runs on Cloud Run in the hackathon GCP
+project `berlinhack26ber-4013`, with ClickHouse Cloud "Fraud Police" (europe-west4) and Gemini via Vertex AI.
+Redeploy any time with `mise run deploy` (≈4 min). One-time setup was `mise run gcp:setup` (re-run it after
+changing a secret in `.env`). Check Gemini from the hosted app at `/api/health/llm`.
+
 
 The demo runs on one laptop: `mise run serve` (or everything in Docker:
 `docker compose --profile app up -d --build`, then open http://localhost:8000).
