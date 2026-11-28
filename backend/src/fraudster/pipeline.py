@@ -22,7 +22,7 @@ SQL_DIR = Path(__file__).parent / "sql"
 def statements(sql: str) -> list[str]:
     """Split on ';' at end of line; drop comment-only chunks."""
     out = []
-    for chunk in re.split(r";\s*$", sql, flags=re.M):
+    for chunk in re.split(r";\s*$", sql, flags=re.MULTILINE):
         body = "\n".join(line for line in chunk.splitlines() if not line.strip().startswith("--")).strip()
         if body:
             out.append(chunk.strip())
@@ -44,13 +44,9 @@ def run(dataset: str, only: str | None = None, quiet: bool = False) -> dict[str,
                 raise RuntimeError(f"{f.name}: {m.group(1) if m else stmt[:80]}: {e}") from e
         if not quiet:
             print(f"{f.name} done ({time.time() - t0:.1f}s)")
-    counts = {}
-    for t in ("signals", "entry_scores", "person_scores", "counterparty_scores", "pbc_candidates"):
-        try:
-            counts[t] = ch.query(f"SELECT count() FROM {t}").result_rows[0][0]
-        except Exception:  # noqa: BLE001 - table not built yet
-            pass
-    return counts
+    built = {r[0] for r in ch.query("SELECT name FROM system.tables WHERE database = currentDatabase()").result_rows}
+    wanted = ("signals_rules", "signals", "entry_scores", "person_scores", "counterparty_scores", "pbc_candidates")
+    return {t: ch.query(f"SELECT count() FROM {t}").result_rows[0][0] for t in wanted if t in built}
 
 
 def main() -> None:
