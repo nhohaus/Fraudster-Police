@@ -24,6 +24,16 @@ router = APIRouter(prefix="/api")
 PID = re.compile(r"p-\d{5}")
 
 
+def links_for(dataset: str, txs: list[str], recompute: int = 40) -> dict[str, list[dict]]:
+    """Stored hard links; entries whose links were stored by an older parser are recomputed (free, from held documents)."""
+    out = hard_links._stored(dataset, txs) if txs else {}
+    for tx in [t for t in txs if t not in out][:recompute]:
+        found = hard_links.extract(dataset, tx)
+        if found:
+            out[tx] = found
+    return out
+
+
 def _ds(dataset: str | None) -> str:
     d = dataset or settings().dataset
     if d not in ("practice", "final"):
@@ -178,7 +188,10 @@ ACTION_WORDS = {
     "BANK_DETAILS_CHANGED_BY": "changed bank details", "ACCOUNT_KEYED_BY": "keyed a payee bank account",
     "RECORD_CREATED_BY": "created a record", "SUPPLIER_ONBOARDED_BY": "set up a supplier", "CONTROL_OVERRIDDEN_BY": "overrode a control",
     "LEAVER_REACTIVATED_BY": "reactivated a leaver", "APPROVAL_SET_BY_OTHER": "set an approval under someone else's id",
-    "SELF_APPROVAL_RECORDED": "approved their own entry",
+    "SELF_APPROVAL_RECORDED": "approved their own entry", "REQUESTED_AND_ACCEPTED": "requested and accepted the goods",
+    "CLAIM_SUBMITTED_BY": "submitted the claim", "HOLDER_IS_HOUSEHOLD": "their household holds the account",
+    "HOLDER_AT_STAFF_ADDRESS": "the account holder lives at their address", "ACCOUNT_FIRST_PAID_FOR_OTHER": "the account is their own pay account",
+    "OWNER_IS_STAFF": "owns the payee", "OWNER_IS_HOUSEHOLD": "their household owns the payee",
 }
 
 
@@ -256,7 +269,7 @@ def case_people(run_id: str, case_id: str, dataset: str | None = None, limit: in
     by_name = {p["name"].lower(): pid for pid, p in people.items()}
     entries = query_dicts(d, """SELECT entry_number, posting_date, source, amount, preparer_id, approver_id
                                 FROM entries WHERE entry_number IN {t:Array(String)}""", {"t": txs or [""]})
-    links = [x for xs in (hard_links._stored(d, txs) if txs else {}).values() for x in xs]
+    links = [x for xs in links_for(d, txs).values() for x in xs]
     set_by_other = {x["transaction_id"] for x in links if x["link_type"] == "APPROVAL_SET_BY_OTHER"}
     order: list[str] = []
     add = lambda pid: pid and pid in people and pid not in order and order.append(pid)
@@ -371,3 +384,22 @@ def warnings(run_id: str, dataset: str | None = None):
         if ws:
             out[c["case_id"]] = list(dict.fromkeys(ws))[:4]
     return out
+
+
+@router.get("/runs/{run_id}/people/{person_id}/cases")
+def person_cases(run_id: str, person_id: str, dataset: str | None = None, limit: int = Query(20, ge=1, le=100)):
+    """Cases of this run a person appears in: as the person of the case, named in it, or keying/approving its entries."""
+    d = _ds(dataset)
+    p = query_dicts(d, "SELECT name FROM people WHERE person_id = {p:String}", {"p": person_id})
+    name = p[0]["name"] if p else person_id
+    txs = [r["entry_number"] for r in query_dicts(d, """SELECT entry_number FROM entries
+        WHERE preparer_id = {p:String} OR approver_id = {p:String}""", {"p": person_id})]
+    return query_dicts(d, """
+        SELECT case_id, lead_name, verdict, person_name,
+               multiIf(person_id = {p:String}, 'the person of the case',
+                       positionCaseInsensitive(assessment, {n:String}) > 0, 'named in it', 'keyed or approved its entries') AS how
+        FROM run_cases FINAL
+        WHERE run_id = {r:String} AND (person_id = {p:String} OR positionCaseInsensitive(assessment, {n:String}) > 0
+              OR hasAny(entries, {t:Array(String)}))
+        ORDER BY person_id = {p:String} DESC, verdict = 'suggested' DESC, verdict = 'review' DESC LIMIT {l:UInt32}""",
+        {"r": run_id, "p": person_id, "n": name, "t": txs or [""], "l": limit})

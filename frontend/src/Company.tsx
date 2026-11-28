@@ -27,7 +27,7 @@ export default function Company({ runId, onOpenCase }: { runId: string; onOpenCa
         <p className="muted" style={{ margin: '2px 0 0' }}>The rules people work under, who reports to whom, and how much of the ground the investigation covered.</p></div></div>
       <div className="segmented tabs3">{tabs.map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => pick(k)}>{l}</button>)}</div>
       {tab === 'policies' && <PoliciesView />}
-      {tab === 'org' && <OrgView runId={runId} />}
+      {tab === 'org' && <OrgView runId={runId} onOpenCase={onOpenCase} />}
       {tab === 'coverage' && <CoverageView runId={runId} onOpenCase={onOpenCase} />}
     </div>
   )
@@ -90,13 +90,18 @@ function PoliciesView() {
 const statusOf = (p: Person) => p.accused === 1 ? ['ok', 'confirmed'] : p.accused === 0 ? ['bad', 'accused · wrong'] : p.was_accused ? ['', 'accused']
   : p.verdict === 'suggested' ? ['high', 'suggested'] : p.verdict === 'review' ? ['med', 'review'] : p.verdict === 'dismissed' ? ['low', 'cleared'] : null
 
-function OrgView({ runId }: { runId: string }) {
+function OrgView({ runId, onOpenCase }: { runId: string; onOpenCase: (caseId: string) => void }) {
   const [people, setPeople] = useState<Person[] | null>(null)
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [q, setQ] = useState('')
   const [sel, setSel] = useState<string | null>(null)
   const [onlyFlagged, setOnlyFlagged] = useState(false)
   const [showAll, setShowAll] = useState<Record<string, boolean>>({})
+  const [selCases, setSelCases] = useState<{ case_id: string; lead_name: string; verdict: string; person_name: string; how: string }[] | null>(null)
+  useEffect(() => {
+    setSelCases(null)
+    if (sel) get<typeof selCases>(`/api/runs/${runId}/people/${sel}/cases`).then(setSelCases).catch(() => setSelCases([]))
+  }, [sel, runId])
   useEffect(() => { get<{ people: Person[] }>(`/api/runs/${runId}/org`).then(r => setPeople(r.people)).catch(() => setPeople([])) }, [runId])
 
   const byId = useMemo(() => Object.fromEntries((people ?? []).map(p => [p.person_id, p])), [people])
@@ -154,6 +159,10 @@ function OrgView({ runId }: { runId: string }) {
           <p className="tl-small">Approval limit: <b>{selP.unlimited ? 'unlimited' : selP.approval_limit == null ? 'none set' : selP.approval_limit === 0 ? 'no approval authority' : money(selP.approval_limit)}</b>
             {statusOf(selP) && <> · <span className={`sev ${statusOf(selP)![0]}`}>{statusOf(selP)![1]}</span></>}</p>
           <ol className="chain horiz">{chain(sel).reverse().map(p => <li key={p.person_id}><button className="linkish" onClick={() => choose(p)}>{p.name}</button> <span className="muted">{p.title}</span></li>)}</ol>
+          {selCases && (selCases.length ? <div className="sel-cases tl-small"><b>Appears in {selCases.length} case{selCases.length > 1 ? 's' : ''} of this run:</b>
+            {selCases.map(c => <button key={c.case_id} className="docchip" onClick={() => onOpenCase(c.case_id)} title={c.how}>
+              <i className={`dot ${c.verdict === 'suggested' ? 'high' : c.verdict === 'review' ? 'med' : 'low'}`} />{c.person_name || c.lead_name} <span className="muted">· {c.how}</span></button>)}</div>
+            : <p className="tl-small muted">Not in any case of this run.</p>)}
           {(kids[selP.person_id]?.length ?? 0) > 0 && <p className="tl-small muted">Manages {kids[selP.person_id].length}: {kids[selP.person_id].slice(0, 8).map(k => k.name).join(', ')}{kids[selP.person_id].length > 8 ? '…' : ''}</p>}
         </div>
       )}

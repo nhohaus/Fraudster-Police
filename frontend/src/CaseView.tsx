@@ -5,7 +5,9 @@ import EntryDrawer from './EntryPanel'
 import { money, sourceLabel } from './format'
 import { type Check, type Doc, type Step, approvalSetByOther, docIndex, gate, moneyFlow, mockTrial, nextStep, normalizeTrial, roles, story, strength } from './caseInsights'
 import { Claim, ForAndAgainst, GatePills, NextCheck, Roles, StoryAndMoney, StrengthBar, kindIcon, pretty } from './CaseSections'
-import CasePeople from './CasePeople'
+import CasePeople, { usePeople } from './CasePeople'
+import CaseMap from './CaseMap'
+import { caseSteps } from './caseInsights'
 
 export type CaseFile = {
   case_id: string; verdict: 'suggested' | 'review' | 'dismissed'; reason: string; confidence: number
@@ -43,6 +45,7 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
   const [entry, setEntry] = useState<string | null>(null)
   const [accuse, setAccuse] = useState(false)
   const [openStep, setOpenStep] = useState<Record<string, boolean>>({})
+  const peopleData = usePeople(runId, caseId)
 
   useEffect(() => {
     setC(null)
@@ -67,6 +70,7 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
   const ruleParsed = new Set(c.trail.flatMap(s => s.hard_links.flatMap(l => l.document_ids)))
   const people = roles(c)
   const openEntry = (tx: string) => setEntry(tx)
+  const openRecord = (path: string) => window.open(`/api/records/file/${path}`, '_blank', 'noopener')
 
   return (
     <div className="ledger casepage">
@@ -109,10 +113,12 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
 
       {c.verdict !== 'dismissed' && <StoryAndMoney events={story(c)} flows={moneyFlow(c)} company="The company" onEntry={openEntry} />}
 
+      {c.verdict !== 'dismissed' && peopleData && <CaseMap steps={caseSteps(c)} profiles={peopleData.people} roles={people} flows={moneyFlow(c)}
+        onDoc={id => setDoc(idx[id] ?? { document_id: id, filename: id })} onEntry={openEntry} onRecord={openRecord} />}
+
       {c.verdict !== 'dismissed' && <Roles people={people} />}
 
-      {c.verdict !== 'dismissed' && <CasePeople runId={runId} caseId={caseId} roles={people}
-        onRecord={path => window.open(`/api/records/file/${path}`, '_blank', 'noopener')} />}
+      {c.verdict !== 'dismissed' && <CasePeople data={peopleData} roles={people} onRecord={openRecord} />}
 
       <section className="cp-section">
         <h2>How we got here <span className="h2-hint">· every step back to the source records</span></h2>

@@ -16,15 +16,21 @@ export type Profile = {
 const limitText = (p: Profile) => p.unlimited ? 'unlimited' : p.approval_limit == null ? 'none set' : p.approval_limit === 0 ? 'no approval authority' : money(p.approval_limit)
 
 /** The people in one case: reporting lines, responsibilities, what is normal for their role and how this case differs. */
-export default function CasePeople({ runId, caseId, roles, onRecord }: { runId: string; caseId: string; roles: PersonRole[]; onRecord: (path: string) => void }) {
-  const [data, setData] = useState<{ people: Profile[]; more: number } | null>(null)
-  const [open, setOpen] = useState<string | null>(null)
-  const [err, setErr] = useState('')
+export type PeopleData = { people: Profile[]; more: number }
+
+/** Loads the people of a case once (the map and the list share it). null while loading, undefined on error. */
+export function usePeople(runId: string, caseId: string, limit = 24): PeopleData | null | undefined {
+  const [data, setData] = useState<PeopleData | null | undefined>(null)
   useEffect(() => {
     setData(null)
-    get<{ people: Profile[]; more: number }>(`/api/runs/${runId}/cases/${encodeURIComponent(caseId)}/people`).then(setData).catch(e => setErr(String(e)))
-  }, [runId, caseId])
-  if (err) return null
+    get<PeopleData>(`/api/runs/${runId}/cases/${encodeURIComponent(caseId)}/people?limit=${limit}`).then(setData).catch(() => setData(undefined))
+  }, [runId, caseId, limit])
+  return data
+}
+
+export default function CasePeople({ data, roles, onRecord }: { data: PeopleData | null | undefined; roles: PersonRole[]; onRecord: (path: string) => void }) {
+  const [open, setOpen] = useState<string | null>(null)
+  if (data === undefined) return null
   if (!data) return <section className="cp-section"><h2>The people involved</h2><p className="muted">Loading reporting lines and role normals…</p></section>
   if (!data.people.length) return null
   const ids = new Set(data.people.map(p => p.person_id))
@@ -49,7 +55,19 @@ export default function CasePeople({ runId, caseId, roles, onRecord }: { runId: 
                 </span>
                 <span className="chev">{isOpen ? '▾' : '▸'}</span>
               </button>
-              {isOpen && (
+              {isOpen && <PersonBody p={p} ids={ids} onRecord={onRecord} />}
+            </div>
+          )
+        })}
+        {data.more > 0 && <p className="tl-small muted" style={{ padding: '8px 0' }}>+{data.more} more people appear in the paperwork.</p>}
+      </div>
+    </section>
+  )
+}
+
+/** Everything about one person in a case: deviations, reporting line, responsibilities and role normals. */
+export function PersonBody({ p, ids, onRecord }: { p: Profile; ids: Set<string>; onRecord: (path: string) => void }) {
+  return (
                 <div className="pp-body">
                   {p.deviations.length > 1 && <ul className="why">{p.deviations.slice(1).map((d, i) => <li key={i}>{d}</li>)}</ul>}
                   <div className="pp-grid">
@@ -83,12 +101,5 @@ export default function CasePeople({ runId, caseId, roles, onRecord }: { runId: 
                     {p.approvals.length > 0 && ` Approved ${p.approvals.map(a => a.entry_number).join(', ')} in this case.`}</p>
                   {p.acts.length > 0 && <ul className="why">{p.acts.map((a, i) => <li key={i}><span className="muted">{a.transaction_id}:</span> {a.detail}</li>)}</ul>}
                 </div>
-              )}
-            </div>
-          )
-        })}
-        {data.more > 0 && <p className="tl-small muted" style={{ padding: '8px 0' }}>+{data.more} more people appear in the paperwork.</p>}
-      </div>
-    </section>
   )
 }
