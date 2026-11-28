@@ -1,0 +1,49 @@
+[tools]
+python = "3.12"
+node = "22"
+uv = "latest"
+
+[env]
+_.file = ".env"
+UV_PROJECT_ENVIRONMENT = ".venv"
+
+[tasks.setup]
+description = "Install all dependencies and start ClickHouse"
+run = [
+  "uv sync --project backend",
+  "npm --prefix frontend install",
+  "docker compose up -d clickhouse",
+]
+
+[tasks.db]
+description = "Start local ClickHouse"
+run = "docker compose up -d clickhouse"
+
+[tasks.download]
+description = "Download free ledger + records for a dataset (default practice)"
+run = "uv run --project backend python -m fraudster.download ${DATASET:-practice}"
+
+[tasks.load]
+description = "Load a dataset into ClickHouse (default practice)"
+run = "uv run --project backend python -m fraudster.load ${DATASET:-practice}"
+
+[tasks.api]
+description = "Run the FastAPI backend on :8000"
+run = "uv run --project backend uvicorn fraudster.app:app --reload --port 8000"
+
+[tasks.web]
+description = "Run the React frontend on :5173"
+run = "npm --prefix frontend run dev"
+
+[tasks.dev]
+description = "Run backend and frontend together"
+depends = ["db"]
+run = "npx --yes concurrently -n api,web -c blue,green 'mise run api' 'mise run web'"
+
+[tasks.test]
+description = "Run backend tests"
+run = "uv run --project backend pytest -q backend/tests"
+
+[tasks.lint]
+description = "Lint backend"
+run = "uv run --project backend ruff check backend"

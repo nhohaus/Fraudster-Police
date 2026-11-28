@@ -1,0 +1,21 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# datasets are free downloads: `mise run download`
+data/*/
+!data/openapi.json
+
+# metered API responses + documents (shared via cache sync, never committed)
+cache/
+
+# tooling
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+node_modules/
+frontend/dist/
+.DS_Store
