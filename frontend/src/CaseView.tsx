@@ -3,14 +3,9 @@ import AccuseDialog, { type Assessment } from './AccuseDialog'
 import { get } from './api'
 import EntryDrawer from './EntryPanel'
 import { money, sourceLabel } from './format'
+import { type Check, type Doc, type Step, docIndex, moneyFlow, mockTrial, nextStep, normalizeTrial, roles, story, strength } from './caseInsights'
+import { DocChips, ForAndAgainst, NextCheck, Roles, StoryAndMoney, StrengthBar, kindIcon, pretty } from './CaseSections'
 
-type Doc = { document_id: string; filename: string; kind?: string; shows?: { statement: string; red_flag: boolean }[]; cited?: boolean; transaction_id?: string }
-type Check = { met: boolean; evidence: string; documents: Doc[] }
-type Link = { link_type: string; strength: string; person_hint: string; detail: string; document_ids: string[] }
-type Step = {
-  transaction_id: string; held: boolean; summary: string; hard_links: Link[]; documents: Doc[]
-  ledger: { date: string; source: string; memo: string; amount: number; preparer: string; approver: string } | null
-}
 export type CaseFile = {
   case_id: string; verdict: 'suggested' | 'review' | 'dismissed'; reason: string; confidence: number
   person: { person_id: string; name: string; title?: string; department?: string }
@@ -22,7 +17,8 @@ export type CaseFile = {
   trail: Step[]
   draft: { person_id: string; reasoning: string; transaction_ids: string[]; document_ids: string[] }
   accused: { run_id: string; correct: number | null } | null
-  assessment: Assessment
+  assessment: Assessment & Record<string, unknown>
+  trial?: unknown
 }
 
 const verdictLabel = { suggested: 'Suggested accusation', review: 'Needs your judgement', dismissed: 'Dismissed' }
@@ -35,10 +31,6 @@ const linkLabel: Record<string, string> = {
   SUPPLIER_ONBOARDED_BY: 'brought in the supplier', REQUESTED_AND_ACCEPTED: 'requested and accepted the goods themselves',
   LEAVER_REACTIVATED_BY: 'reactivated a leaver',
 }
-const pretty = (k = '') => (k ? k.replace(/_/g, ' ').replace(/^./, m => m.toUpperCase()) : '')
-const kindIcon = (k = '') => (k.includes('bank') || k.includes('payment') || k.includes('wire') ? '€' : k.includes('history') || k.includes('change') ? '↺'
-  : k.includes('registry') || k.includes('holder') || k.includes('personnel') || k.includes('payee') ? '👤' : '📄')
-
 export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: string; caseId: string; onBack: () => void; onSpent: () => void }) {
   const [c, setC] = useState<CaseFile | null>(null)
   const [err, setErr] = useState('')
@@ -63,6 +55,11 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
     ['Did they hide it?', 'controls bypassed, interest not declared, records altered', c.checks.concealment],
   ]
 
+  const idx = docIndex(c)
+  const trial = normalizeTrial(c.trial ?? c.assessment?.trial ?? (new URLSearchParams(location.search).has('mocktrial') ? mockTrial(c) : null))
+  const people = roles(c)
+  const openEntry = (tx: string) => setEntry(tx)
+
   return (
     <div className="ledger casepage">
       <button className="linkish back" onClick={onBack}>← Back to the report</button>
@@ -81,8 +78,10 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
           <div className="conf big"><div className="conf-bar"><i style={{ width: `${Math.round(c.confidence * 100)}%` }} /></div><span>{Math.round(c.confidence * 100)}% confident</span></div>
         </div>
         <p className="cp-headline">{c.headline}</p>
-        {c.verdict === 'review' && <div className="notice"><b>Why not an accusation yet:</b> {c.reason}</div>}
+        {c.verdict !== 'dismissed' && <StrengthBar s={strength(c)} />}
       </header>
+
+      {c.verdict === 'review' && <NextCheck n={nextStep(c.reason, c.assessment, trial)} onEntry={openEntry} />}
 
       <section className="cp-section">
         <h2>The case in three questions</h2>
@@ -92,16 +91,21 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
               <div className="cp-q"><span className="mark">{k.met ? '✓' : '✕'}</span><b>{q}</b></div>
               <p className="muted tl-small">{hint}</p>
               <p className="cp-ev">{k.evidence || 'Nothing in the documents.'}</p>
-              <div className="docchips">{k.documents.map(d => <button key={d.document_id} className="docchip" onClick={() => setDoc(d)} title={d.document_id}>
-                <span>{kindIcon(d.kind)}</span>{pretty(d.kind) || d.filename}</button>)}</div>
+              <DocChips docs={k.documents} onDoc={setDoc} />
             </div>
           ))}
         </div>
         {c.money_link_from_document && <p className="tl-small muted">Money link taken from a document: {c.money_link_from_document}</p>}
       </section>
 
+      {trial && <ForAndAgainst t={trial} idx={idx} onDoc={setDoc} onEntry={openEntry} />}
+
+      {c.verdict !== 'dismissed' && <StoryAndMoney events={story(c)} flows={moneyFlow(c)} company="The company" onEntry={openEntry} />}
+
+      {c.verdict !== 'dismissed' && <Roles people={people} />}
+
       <section className="cp-section">
-        <h2>How we got here</h2>
+        <h2>How we got here <span className="h2-hint">· every step back to the source records</span></h2>
         <ol className="trail">
           <li className="tr-step">
             <div className="tr-dot">1</div>
@@ -149,7 +153,7 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
             <div className="tr-dot">✓</div>
             <div className="card tr-card">
               <div className="tr-title"><b>Conclusion</b> <span className="muted">· {verdictLabel[c.verdict]}</span></div>
-              {c.bystanders.length > 0 && <>
+              {c.verdict === 'dismissed' && c.bystanders.length > 0 && <>
                 <p className="tl-small"><b>Not to blame:</b></p>
                 <ul className="why">{c.bystanders.map(b => <li key={b.name}><b>{b.name}</b> <span className="muted">· {b.why_not}</span></li>)}</ul>
               </>}
