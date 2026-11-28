@@ -1,0 +1,290 @@
+"""AI investigator: proposes the next step of a run and assesses cases, using Gemini.
+
+A guided run is a log of steps (`run_steps`). The investigator proposes one step at a time:
+  * request  - ask for the documents of 1-3 entries of one lead (costs run units; never past the budget)
+  * assess   - read the extracted facts of a lead's entries and say who is responsible, with a draft accusation
+  * stop     - nothing promising left within the budget
+A human approves or skips each proposal. Autopilot may approve requests and assessments within the budget,
+but sending an accusation always needs a person (see accusations.py).
+
+The investigator sees only what a run may see: free ledger signals and the documents requested in this run.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from datetime import UTC, datetime
+from typing import Literal
+
+from google.genai import types
+from pydantic import BaseModel, Field
+
+from . import evidence, runs
+from .config import settings
+from .db import client, query_dicts
+from .llm import gemini
+from .pbc_client import PbcClient
+
+DDL = """CREATE TABLE IF NOT EXISTS run_steps (
+    run_id String, step_id String, created_at DateTime64(3), kind LowCardinality(String),
+    status LowCardinality(String), payload String, result String, updated_at DateTime64(3)
+) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (run_id, step_id)"""
+
+DEFAULT_BUDGET = 30
+LEADS_SHOWN = 15
+
+
+# ---------- model I/O schemas ----------
+class NextStep(BaseModel):
+    action: Literal["request", "assess", "stop"]
+    lead_type: Literal["person", "counterparty", "none"] = "none"
+    lead_id: str = Field("", description="person_id (p-...) or counterparty name exactly as listed")
+    lead_name: str = ""
+    transaction_ids: list[str] = Field(default_factory=list, description="for request: 1-3 entry numbers from that lead's picks or flagged entries")
+    rationale: str = Field(description="Why this is the best next step, in two sentences an auditor understands")
+    expected_finding: str = Field("", description="What the documents should show if the suspicion is right")
+
+
+class Criterion(BaseModel):
+    met: bool
+    evidence: str = Field(description="What the documents show, one sentence")
+    document_ids: list[str] = Field(default_factory=list)
+
+
+class Bystander(BaseModel):
+    name: str
+    why_not: str
+
+
+class Assessment(BaseModel):
+    responsible_name: str = Field(description="Full name of the person responsible, exactly as in the records; empty if none")
+    responsible_person_id: str = Field("", description="p-... id if known")
+    confidence: float = Field(description="0 to 1")
+    knowledge: Criterion = Field(description="Requested, approved, received, created or owns the counterparty?")
+    benefit: Criterion = Field(description="Personal gain, or a target depends on it?")
+    concealment: Criterion = Field(description="Control bypassed, interest not declared, own record, pressure applied?")
+    bystanders: list[Bystander] = Field(default_factory=list, description="People on the entries who are not responsible, and why")
+    transaction_ids: list[str] = Field(default_factory=list, description="Entries that are part of what they did")
+    document_ids: list[str] = Field(default_factory=list, description="Up to 20 received documents that prove it")
+    reasoning: str = Field(description="Accusation text, 80-1500 characters: who, what they did, which documents show it, why the bystanders are not responsible")
+    recommendation: Literal["accuse", "request_more", "drop"]
+    next_entries: list[str] = Field(default_factory=list, description="If request_more: entries worth requesting next")
+
+
+SYSTEM_PLAN = """You lead a forensic audit of a fictional company's 2025 books. Several people cooked them, not
+all together. Metered units are scarce: every entry whose documents you request costs one unit, so request
+only entries likely to settle who is responsible, usually one per lead, the invoice/claim/payslip side first.
+Leads come from rules over the free ledger; a score means "look here first", never guilt. The person on the
+ledger line is often a clerk doing their job: the responsible person usually only appears in the documents
+(who requested, received, created a record, changed bank details, owns the supplier). Supplier and payee
+leads matter as much as people: billing schemes surface on the counterparty.
+Prefer assessing a lead once its documents are in. Never request an entry already held."""
+
+SYSTEM_ASSESS = """You are a forensic auditor deciding whether the documents prove who is responsible.
+Accuse only when at least two of knowledge, benefit and concealment are met, each backed by a document id
+from the list provided. Name the responsible person, which may differ from the lead (a supplier lead points to
+the employee behind it). Explain why the clerk or approver on the ledger line is not to blame when that holds.
+Never invent names, ids or documents."""
+
+
+# ---------- storage ----------
+def ensure(dataset: str) -> None:
+    runs.ensure(dataset)
+    evidence.ensure(dataset)
+    client(dataset).command(DDL)
+
+
+def _now() -> datetime:
+    return datetime.fromtimestamp(time.time(), UTC)
+
+
+def _save(dataset: str, run_id: str, step_id: str, kind: str, status: str, payload: dict, result: dict | None,
+          created_at: datetime | None = None) -> dict:
+    now = _now()
+    client(dataset).insert("run_steps", [[run_id, step_id, created_at or now, kind, status, json.dumps(payload, default=str),
+                                          json.dumps(result or {}, default=str), now]],
+                           column_names=["run_id", "step_id", "created_at", "kind", "status", "payload", "result", "updated_at"])
+    return {"step_id": step_id, "kind": kind, "status": status, "payload": payload, "result": result or {}}
+
+
+def steps(dataset: str, run_id: str) -> list[dict]:
+    ensure(dataset)
+    rows = query_dicts(dataset, """SELECT step_id, created_at, kind, status, payload, result FROM run_steps FINAL
+                                   WHERE run_id = {r:String} ORDER BY created_at""", {"r": run_id})
+    for r in rows:
+        r["payload"] = json.loads(r["payload"] or "{}")
+        r["result"] = json.loads(r["result"] or "{}")
+    return rows
+
+
+def _step(dataset: str, run_id: str, step_id: str) -> dict:
+    for s in steps(dataset, run_id):
+        if s["step_id"] == step_id:
+            return s
+    raise KeyError(step_id)
+
+
+# ---------- context the model sees (only what this run may see) ----------
+def _budget(dataset: str, run_id: str) -> tuple[int, int]:
+    r = runs.get(dataset, run_id)
+    return int(r["run_units"]), int(r["unit_budget"] or DEFAULT_BUDGET)
+
+
+def _leads(dataset: str) -> list[dict]:
+    leads = query_dicts(dataset, f"""
+        SELECT 'person' AS lead_type, person_id AS lead_id, name, title AS what, round(score) AS score, rules
+        FROM (SELECT * FROM person_scores ORDER BY score DESC LIMIT {LEADS_SHOWN})
+        UNION ALL
+        SELECT 'counterparty', counterparty, counterparty, kind, round(score), rules
+        FROM (SELECT * FROM counterparty_scores ORDER BY score DESC LIMIT {LEADS_SHOWN})
+    """)
+    titles = {r["rule"]: r["title"] for r in query_dicts(dataset, "SELECT rule, title FROM rule_catalog")}
+    picks = query_dicts(dataset, "SELECT lead_type, lead_id, entry_number, rules, source FROM pbc_candidates ORDER BY pick")
+    by_lead: dict[tuple, list] = {}
+    for p in picks:
+        by_lead.setdefault((p["lead_type"], p["lead_id"]), []).append(
+            {"entry": p["entry_number"], "source": p["source"], "tests": [titles.get(r, r) for r in p["rules"]]})
+    for lead in leads:
+        lead["reasons"] = [titles.get(r, r) for r in lead.pop("rules")][:6]
+        lead["picks"] = by_lead.get((lead["lead_type"], lead["lead_id"]), [])
+    return leads
+
+
+def _held_facts(dataset: str, run_id: str) -> dict[str, dict]:
+    out = {}
+    for tx in sorted(runs.requested(dataset, run_id)):
+        f = evidence.extract(dataset, tx)
+        if f:
+            out[tx] = f
+    return out
+
+
+def _context(dataset: str, run_id: str) -> dict:
+    used, budget = _budget(dataset, run_id)
+    held = _held_facts(dataset, run_id)
+    history = [{"kind": s["kind"], "status": s["status"], "lead": s["payload"].get("lead_name") or s["payload"].get("lead_id"),
+                "entries": s["payload"].get("transaction_ids", []), "outcome": s["result"].get("summary", "")}
+               for s in steps(dataset, run_id)][-20:]
+    accused = query_dicts(dataset, "SELECT name, correct FROM run_accusations WHERE run_id = {r:String}", {"r": run_id})
+    return {
+        "budget": {"used": used, "limit": budget, "left": max(0, budget - used)},
+        "leads": _leads(dataset),
+        "documents_held": {tx: {"summary": f.get("summary"), "red_flags": [x["statement"] for x in f.get("facts", []) if x.get("red_flag")][:6],
+                                "people": [f"{p['name']}: {p['involvement']}" for p in f.get("people", [])][:6]}
+                           for tx, f in held.items()},
+        "steps_so_far": history,
+        "accused_in_this_run": accused,
+    }
+
+
+def _ask(model: str, system: str, prompt: str, schema: type[BaseModel]) -> dict:
+    res = gemini().models.generate_content(
+        model=model, contents=prompt,
+        config=types.GenerateContentConfig(system_instruction=system, response_mime_type="application/json",
+                                           response_schema=schema, temperature=0.2))
+    return json.loads(res.text or "{}")
+
+
+# ---------- the three operations ----------
+def propose(dataset: str, run_id: str) -> dict:
+    """Ask the model for the next step and store it as 'proposed'."""
+    ensure(dataset)
+    ctx = _context(dataset, run_id)
+    if ctx["budget"]["left"] <= 0 and not ctx["documents_held"]:
+        return _save(dataset, run_id, uuid.uuid4().hex[:10], "stop", "proposed",
+                     {"action": "stop", "rationale": "The run's unit budget is used up."}, None)
+    step = _ask(settings().gemini_model, SYSTEM_PLAN,
+                "Current state of the investigation (JSON):\n" + json.dumps(ctx, default=str) +
+                "\n\nPropose exactly one next step.", NextStep)
+    held = runs.requested(dataset, run_id)
+    if step.get("action") == "request":
+        allowed = {p["entry"] for lead in ctx["leads"] for p in lead["picks"]} | {
+            r["entry_number"] for r in query_dicts(dataset, "SELECT DISTINCT entry_number FROM signals WHERE entry_number != ''")}
+        ids = [t for t in step.get("transaction_ids", []) if t in allowed and t not in held][:3]
+        ids = ids[: max(0, ctx["budget"]["left"])]
+        if not ids:
+            step = {"action": "stop", "rationale": "No requestable entry within the budget for the suggested lead.",
+                    "lead_type": step.get("lead_type"), "lead_id": step.get("lead_id"), "lead_name": step.get("lead_name")}
+        step["transaction_ids"] = ids
+        step["cost"] = {"run_units": len(ids), "real_units": sum(1 for t in ids if PbcClient(dataset).cached(t) is None)}
+    return _save(dataset, run_id, uuid.uuid4().hex[:10], step.get("action", "stop"), "proposed", step, None)
+
+
+def _lead_entries(dataset: str, lead_type: str, lead_id: str) -> set[str]:
+    if lead_type == "person":
+        rows = query_dicts(dataset, "SELECT DISTINCT entry_number FROM person_signals WHERE person_id = {i:String}", {"i": lead_id})
+    else:
+        rows = query_dicts(dataset, "SELECT DISTINCT entry_number FROM signals_scored WHERE cp = {i:String}", {"i": lead_id})
+    return {r["entry_number"] for r in rows if r["entry_number"]}
+
+
+def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: str = "") -> dict:
+    """Who is responsible for this lead, judged only on documents held in this run."""
+    held = _held_facts(dataset, run_id)
+    related = {tx: f for tx, f in held.items() if tx in _lead_entries(dataset, lead_type, lead_id)} or held
+    if not related:
+        return {"recommendation": "request_more", "reasoning": "No documents held for this lead in this run yet.",
+                "confidence": 0, "summary": "nothing to assess yet"}
+    docs = {d["document_id"] for f in related.values() for d in f.get("documents", [])}
+    prompt = (f"Lead: {lead_type} {lead_name or lead_id} ({lead_id}).\nExtracted facts per entry (JSON):\n"
+              + json.dumps(related, default=str)[:60_000] + f"\nDocument ids you may cite: {sorted(docs)}")
+    a = _ask(settings().gemini_model, SYSTEM_ASSESS, prompt, Assessment)
+    a["document_ids"] = [d for d in a.get("document_ids", []) if d in docs][:20]
+    a["transaction_ids"] = [t for t in a.get("transaction_ids", []) if t in held or t in _lead_entries(dataset, lead_type, lead_id)][:100]
+    # Resolve the responsible person against the staff directory.
+    name = (a.get("responsible_name") or "").strip()
+    match = query_dicts(dataset, "SELECT person_id, employee_no, title FROM people WHERE name = {n:String} OR person_id = {p:String} LIMIT 1",
+                        {"n": name, "p": a.get("responsible_person_id", "")}) if name else []
+    if match:
+        a["responsible_person_id"], a["employee_no"], a["title"] = match[0]["person_id"], match[0]["employee_no"], match[0]["title"]
+    a["summary"] = (f"{name or 'Nobody'} · {a.get('recommendation')} · confidence {a.get('confidence', 0):.0%}")
+    return a
+
+
+def approve(dataset: str, run_id: str, step_id: str) -> dict:
+    """Carry out a proposed step. Requests spend run units (and real units if new to the team)."""
+    s = _step(dataset, run_id, step_id)
+    if s["status"] != "proposed":
+        return s
+    p = s["payload"]
+    created = datetime.fromisoformat(str(s["created_at"])).replace(tzinfo=UTC)
+    try:
+        if s["kind"] == "request":
+            used, budget = _budget(dataset, run_id)
+            have = runs.requested(dataset, run_id)
+            ids = [t for t in p.get("transaction_ids", []) if t not in have][: max(0, budget - used)]
+            results = PbcClient(dataset).fetch(ids) if ids else []
+            runs.record(dataset, run_id, results)
+            facts = {r.transaction_id: evidence.extract(dataset, r.transaction_id) for r in results if r.status == "ready"}
+            result = {"summary": "; ".join(f"{tx}: {(f or {}).get('summary', 'no documents')}" for tx, f in facts.items())[:1500],
+                      "requested": ids, "documents": sum(len(r.documents) for r in results)}
+        elif s["kind"] == "assess":
+            result = assess(dataset, run_id, p.get("lead_type", ""), p.get("lead_id", ""), p.get("lead_name", ""))
+        else:
+            result = {"summary": p.get("rationale", "stopped")}
+        return _save(dataset, run_id, step_id, s["kind"], "done", p, result, created)
+    except Exception as e:  # noqa: BLE001 - surface the failure on the step, keep the run usable
+        return _save(dataset, run_id, step_id, s["kind"], "failed", p, {"summary": f"failed: {e}"}, created)
+
+
+def skip(dataset: str, run_id: str, step_id: str) -> dict:
+    s = _step(dataset, run_id, step_id)
+    created = datetime.fromisoformat(str(s["created_at"])).replace(tzinfo=UTC)
+    return _save(dataset, run_id, step_id, s["kind"], "skipped", s["payload"], {"summary": "skipped by a person"}, created)
+
+
+def autopilot(dataset: str, run_id: str, max_steps: int = 5) -> list[dict]:
+    """Propose and carry out up to max_steps steps within the run's budget. Never accuses."""
+    done = []
+    for _ in range(max(1, min(max_steps, 15))):
+        s = propose(dataset, run_id)
+        if s["kind"] == "stop":
+            done.append(s)
+            break
+        done.append(approve(dataset, run_id, s["step_id"]))
+        used, budget = _budget(dataset, run_id)
+        if used >= budget and s["kind"] == "request":
+            continue  # budget spent: next proposals can still assess what we hold
+    return done

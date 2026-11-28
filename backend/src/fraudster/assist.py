@@ -1,0 +1,103 @@
+"""API for guided runs: AI-proposed steps, approvals, autopilot, case assessments, accusations."""
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from . import accusations, evidence, investigator
+from .config import settings
+
+router = APIRouter(prefix="/api")
+
+
+def _ds(dataset: str | None) -> str:
+    d = dataset or settings().dataset
+    if d not in ("practice", "final"):
+        raise HTTPException(400, "dataset must be practice or final")
+    return d
+
+
+@router.get("/runs/{run_id}/steps")
+def list_steps(run_id: str, dataset: str | None = None):
+    return investigator.steps(_ds(dataset), run_id)
+
+
+@router.post("/runs/{run_id}/propose")
+def propose(run_id: str, dataset: str | None = None):
+    return investigator.propose(_ds(dataset), run_id)
+
+
+@router.post("/runs/{run_id}/steps/{step_id}/approve")
+def approve(run_id: str, step_id: str, dataset: str | None = None):
+    try:
+        return investigator.approve(_ds(dataset), run_id, step_id)
+    except KeyError as e:
+        raise HTTPException(404, "unknown step") from e
+
+
+@router.post("/runs/{run_id}/steps/{step_id}/skip")
+def skip(run_id: str, step_id: str, dataset: str | None = None):
+    try:
+        return investigator.skip(_ds(dataset), run_id, step_id)
+    except KeyError as e:
+        raise HTTPException(404, "unknown step") from e
+
+
+class Autopilot(BaseModel):
+    max_steps: int = Field(5, ge=1, le=15)
+
+
+@router.post("/runs/{run_id}/autopilot")
+def autopilot(run_id: str, body: Autopilot, dataset: str | None = None):
+    return investigator.autopilot(_ds(dataset), run_id, body.max_steps)
+
+
+class AssessBody(BaseModel):
+    lead_type: str
+    lead_id: str
+    lead_name: str = ""
+
+
+@router.post("/runs/{run_id}/assess")
+def assess(run_id: str, body: AssessBody, dataset: str | None = None):
+    d = _ds(dataset)
+    investigator.ensure(d)
+    return investigator.assess(d, run_id, body.lead_type, body.lead_id, body.lead_name)
+
+
+@router.get("/facts/{transaction_id}")
+def facts(transaction_id: str, dataset: str | None = None):
+    f = evidence.extract(_ds(dataset), transaction_id)
+    if f is None:
+        raise HTTPException(404, "no documents held for this entry")
+    return f
+
+
+class AccuseBody(BaseModel):
+    person_id: str
+    transaction_ids: list[str] = Field(max_length=100)
+    document_ids: list[str] = Field(max_length=20)
+    reasoning: str = Field(max_length=4000)
+    confirm: bool = False  # a person must tick "I reviewed this" in the UI
+
+
+@router.post("/runs/{run_id}/accuse/check")
+def accuse_check(run_id: str, body: AccuseBody, dataset: str | None = None):
+    try:
+        return accusations.validate(_ds(dataset), run_id, body.person_id, body.transaction_ids, body.document_ids, body.reasoning)
+    except accusations.AccusationError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@router.post("/runs/{run_id}/accuse")
+def accuse(run_id: str, body: AccuseBody, dataset: str | None = None):
+    if not body.confirm:
+        raise HTTPException(400, "a person must confirm before an accusation is sent")
+    try:
+        return accusations.send(_ds(dataset), run_id, body.person_id, body.transaction_ids, body.document_ids, body.reasoning)
+    except accusations.AccusationError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@router.post("/accusations/sync")
+def accusations_sync(dataset: str | None = None):
+    return {"added": accusations.sync(_ds(dataset))}

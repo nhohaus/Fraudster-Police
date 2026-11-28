@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import runs
+from .assist import router as assist_router
 from .config import REPO_ROOT, settings
 from .db import query_dicts
 from .leads import router as leads_router
@@ -39,6 +40,7 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allo
 
 
 app.include_router(leads_router)
+app.include_router(assist_router)
 
 
 # Requests that change state or cost money (metered units, Gemini) must carry this header. Browsers do not
