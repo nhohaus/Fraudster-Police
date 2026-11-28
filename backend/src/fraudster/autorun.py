@@ -22,6 +22,7 @@ a money link (a document ties the money to them), and confidence >= 0.6. Anythin
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import traceback
@@ -29,7 +30,8 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 
-from . import evidence, investigator, runs
+from . import evidence, investigator, runs, trial
+from .config import settings
 from .db import client, query_dicts
 from .pbc_client import PbcClient
 
@@ -207,13 +209,18 @@ def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
             break
         spent += 1
         evidence.extract(job.dataset, tx)
-        assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name)
+        assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name, set(entries))
         job.event(f"{name}: {tx} -> {assessment.get('summary', '')}")
         if assessment.get("recommendation") != "request_more":
             break
-        entries += [e for e in assessment.get("next_entries", []) if e not in entries]
+        # The model's next entries go first (else the static picks always win), but only real entries of this
+        # lead or of the person named: an invented or unrelated id must never spend a unit.
+        allowed = _allowed_next(job.dataset, lead, assessment, entries)
+        nxt = [e for e in assessment.get("next_entries", []) if e in allowed and e not in entries]
+        entries = nxt + entries
     if assessment is None:  # nothing requested (budget/stop) but maybe documents already held
-        assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name)
+        assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name, set(entries))
+    assessment, spent = _try(job, client_, lead, assessment, spent)
     result = {**lead, "assessment": assessment, "spent": spent}
     client(job.dataset).insert("run_leads", [[job.run_id, job.job_id, lead["lead_type"], lead["lead_id"], name, spent,
                                               json.dumps(result, default=str), _now()]],
@@ -221,26 +228,85 @@ def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
     return result
 
 
-# Hard links that tie money to the person who acted (practice lessons: an account in their name or household,
-# a registry owner who is them or household, a record or bank change created by them, a claim above its receipts).
-MONEY_LINKS = {"BANK_DETAILS_CHANGED_BY", "RECORD_CREATED_BY", "ACCOUNT_FIRST_PAID_FOR_OTHER", "HOLDER_IS_OTHER_STAFF",
-               "HOLDER_IS_HOUSEHOLD", "HOLDER_AT_STAFF_ADDRESS", "OWNER_IS_STAFF", "OWNER_IS_HOUSEHOLD",
-               "CLAIM_EXCEEDS_RECEIPT", "SUPPLIER_BANK_CHANGED"}
+def _allowed_next(dataset: str, lead: dict, a: dict, entries: list[str]) -> set[str]:
+    allowed = set(entries) | investigator._lead_entries(dataset, lead["lead_type"], lead["lead_id"])
+    if a.get("responsible_person_id"):
+        allowed |= investigator._lead_entries(dataset, "person", a["responsible_person_id"])
+    return allowed
 
 
-# Hard links that show the person themselves DID something (as opposed to something being recorded about them).
-ACTOR_LINKS = {"BANK_DETAILS_CHANGED_BY", "RECORD_CREATED_BY", "SUPPLIER_BANK_CHANGED", "SUPPLIER_ONBOARDED_BY",
-               "REQUESTED_AND_ACCEPTED", "LEAVER_REACTIVATED_BY", "CLAIM_EXCEEDS_RECEIPT"}
+def _try(job: Job, client_: PbcClient, lead: dict, a: dict, spent: int) -> tuple[dict, int]:
+    """Pro/contra trial for a candidate accusation (one that passes _verdict). If an innocent explanation
+    survives and the judge names the entry that would settle it, request exactly that entry (if the lead has a
+    request left), re-assess and try once more."""
+    if not settings().trial_enabled:
+        return a, spent
+    _annotate(job.dataset, [{"assessment": a}])
+    if _verdict(a)[0] != "suggested":
+        return a, spent
+    name = lead["lead_name"]
+    a["trial"] = trial.run(job.dataset, job.run_id, lead, a)
+    job.event(f"{name}: trial -> {a['trial']['conclusion']}: {a['trial']['reason'][:160]}")
+    settle = a["trial"].get("settling_entry")
+    if a["trial"]["conclusion"] == "suggested" or not settle or spent >= PER_LEAD or job.stop_requested():
+        return a, spent
+    tx = settle["transaction_id"]
+    job.event(f"{name}: requesting {tx} to settle: {settle.get('why', '')[:120]}")
+    if not _request(job, client_, tx):
+        return a, spent
+    settle["requested"] = True
+    spent += 1
+    evidence.extract(job.dataset, tx)
+    first = a["trial"]
+    b = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name,
+                            {*lead.get("entries", []), *a.get("transaction_ids", []), tx})
+    b["transaction_ids"] = list(dict.fromkeys([*b.get("transaction_ids", []), tx]))
+    _annotate(job.dataset, [{"assessment": b}])
+    if _verdict(b)[0] != "suggested":
+        b["trial"] = {**first, "rounds": 2, "reason": f"{first['reason']} (after requesting {tx}, the case no longer holds)"}
+        return b, spent
+    b["trial"] = trial.run(job.dataset, job.run_id, lead, b, rounds=2)
+    b["trial"]["settling_entry"] = b["trial"].get("settling_entry") or {**settle, "requested": True}
+    job.event(f"{name}: trial after {tx} -> {b['trial']['conclusion']}: {b['trial']['reason'][:160]}")
+    return b, spent
+
+
+# Hard links that tie MONEY to a person: an account in their name or household, a registry owner who is them or
+# household, a claim above its receipts, a payee account keyed under a company's name with an address the registry
+# does not show. Acts (bank change, record created) are not money links: a clerk does those routinely.
+MONEY_LINKS = {"ACCOUNT_FIRST_PAID_FOR_OTHER", "HOLDER_IS_OTHER_STAFF", "HOLDER_IS_HOUSEHOLD", "HOLDER_AT_STAFF_ADDRESS",
+               "OWNER_IS_STAFF", "OWNER_IS_HOUSEHOLD", "CLAIM_EXCEEDS_RECEIPT", "PAYEE_IDENTITY_MISMATCH",
+               "DIVERTED_TO_OTHER_HOLDER"}
+
+# Document links that show the person themselves DID something (as opposed to something being recorded about them).
+ACTOR_LINKS = {"BANK_DETAILS_CHANGED_BY", "RECORD_CREATED_BY", "SUPPLIER_ONBOARDED_BY", "REQUESTED_AND_ACCEPTED",
+               "LEAVER_REACTIVATED_BY", "CLAIM_EXCEEDS_RECEIPT", "APPROVAL_SET_BY_OTHER", "PAYEE_IDENTITY_MISMATCH"}
+# Weaker document acts: count only together with keying/approving a cited entry themselves.
+LEDGER_ACT_LINKS = {"ACCOUNT_KEYED_BY", "SELF_APPROVAL_RECORDED", "CONTROL_OVERRIDDEN_BY", "CLAIM_SUBMITTED_BY"}
+
+_PID = re.compile(r"p-\d+")
 
 
 def _names(link: dict, pid: str, name: str) -> bool:
+    """Does the link name this person? By person_id when the link carries one (names collide), else exact name."""
     hint = link.get("person_hint") or ""
-    return bool((pid and pid in hint) or (name and name in hint))
+    ids = _PID.findall(hint)
+    if ids:
+        return bool(pid) and pid in ids
+    return bool(name) and hint.split(" (")[0].strip() == name.strip()
+
+
+def _links(a: dict) -> list[dict]:
+    """All document links on the case's entries (new assessments), else the person's hard links (older ones)."""
+    return a.get("links") or a.get("hard_links") or []
 
 
 def _annotate(dataset: str, results: list[dict]) -> None:
     """Add who keyed/approved each case's cited entries (one query), so the verdict can check that the
-    responsible person acted rather than only being the payee or beneficiary of an entry."""
+    responsible person acted rather than only being the payee or beneficiary of an entry. Where the change history
+    shows an approval recorded by someone under another person's id, the changer is the actor, not the named approver."""
+    for r in results:
+        r["assessment"].setdefault("entry_actors", [])
     txs = sorted({t for r in results for t in (r["assessment"].get("transaction_ids") or [])})
     if not txs:
         return
@@ -249,36 +315,52 @@ def _annotate(dataset: str, results: list[dict]) -> None:
     by_tx = {r["entry_number"]: {r["preparer_id"], r["approver_id"]} - {""} for r in rows}
     for r in results:
         a = r["assessment"]
-        a["entry_actors"] = sorted(set().union(*[by_tx.get(t, set()) for t in a.get("transaction_ids") or []]))
+        actors = {t: set(by_tx.get(t, set())) for t in a.get("transaction_ids") or []}
+        for link in _links(a):
+            if link.get("link_type") == "APPROVAL_SET_BY_OTHER" and link.get("transaction_id") in actors:
+                changer = _PID.findall(link.get("person_hint") or "")
+                used = _PID.findall((link.get("detail") or "").split("under the id of")[-1])
+                actors[link["transaction_id"]] -= set(used[:1])
+                actors[link["transaction_id"]] |= set(changer[:1])
+        a["entry_actors"] = sorted(set().union(*actors.values())) if actors else []
 
 
 def _acted(a: dict) -> tuple[bool, str]:
-    """Documented act BY the person: keyed/approved a cited entry, or a hard link names them as the one who
-    changed bank details, created a record, onboarded a supplier, accepted goods, reactivated a leaver or claimed
-    more than the receipt. Being the payee/claimant/beneficiary of an entry is not an act."""
+    """Documented act BY the person: a document names them as the one who changed bank details, created a record,
+    onboarded a supplier, accepted goods, reactivated a leaver, recorded an approval under someone else's id, keyed
+    a mismatched payee or claimed more than the receipt; or they keyed/approved a cited entry AND a document shows
+    them acting on it (keyed the payee account, recorded their own approval, overrode a control). Keying or approving
+    alone is routine; being the payee/claimant/beneficiary is not an act."""
     pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
-    if pid and pid in (a.get("entry_actors") or []):
-        return True, "keyed or approved a cited entry"
-    for link in a.get("hard_links") or []:
-        if link.get("link_type") in ACTOR_LINKS and _names(link, pid, name):
+    mine = [x for x in _links(a) if _names(x, pid, name)]
+    for link in mine:
+        if link.get("link_type") in ACTOR_LINKS:
             return True, link["link_type"]
+    if pid and pid in (a.get("entry_actors") or []):
+        if "links" not in a:  # assessed before document links were kept: the older, ledger-based rule
+            return True, "keyed or approved a cited entry"
+        for link in mine:
+            if link.get("link_type") in LEDGER_ACT_LINKS:
+                return True, f"keyed or approved a cited entry and {link['link_type']}"
     return False, ""
 
 
 def _other_actors(a: dict) -> list[str]:
     """People the documents show acting, other than the responsible person: where to look instead."""
     pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
-    return sorted({(link.get("person_hint") or "").split(" (")[0] for link in a.get("hard_links") or []
+    return sorted({(link.get("person_hint") or "").split(" (")[0] for link in _links(a)
                    if link.get("link_type") in ACTOR_LINKS and link.get("person_hint") and not _names(link, pid, name)})
 
 
 def _hard_money_link(a: dict) -> dict | None:
-    """A hard document link naming the responsible person, if the extractor found one."""
+    """A hard document link tying the money to the responsible person, from a different document than the
+    person's act (one document must not prove both)."""
     pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
-    for link in a.get("hard_links") or []:
-        hint = link.get("person_hint") or ""
-        if link.get("strength") == "hard" and link.get("link_type") in MONEY_LINKS and (
-                (pid and pid in hint) or (name and name in hint)):
+    acts = {d for x in _links(a) if x.get("link_type") in ACTOR_LINKS - MONEY_LINKS and _names(x, pid, name)
+            for d in x.get("document_ids") or []}
+    for link in _links(a):
+        if (link.get("strength") == "hard" and link.get("link_type") in MONEY_LINKS and _names(link, pid, name)
+                and (not acts or set(link.get("document_ids") or []) - acts)):
             return link
     return None
 
@@ -294,15 +376,18 @@ def _verdict(a: dict) -> tuple[str, str]:
     if not a.get("responsible_person_id"):
         return "review", "the person named is not in the staff directory"
     acted, _ = _acted(a)
-    if "knowledge" in met and "entry_actors" in a and not acted:
-        others = _other_actors(a)
-        return "review", ("the documents only show this person as the payee or beneficiary, not as the one who acted"
-                          + (f"; the documents show {', '.join(others)} acting: investigate them" if others else ""))
+    others = _other_actors(a)
+    pointer = f"; the documents show {', '.join(others)} acting: investigate them" if others else ""
+    if "knowledge" in met and not acted:  # passive payee or beneficiary: never an accusation of this person
+        return "dismissed", "the documents only show this person as the payee or beneficiary, not as the one who acted" + pointer
     if (a.get("recommendation") == "accuse" and "knowledge" in met and "benefit" in met
             and a.get("confidence", 0) >= MIN_CONFIDENCE):
+        t = a.get("trial")
+        if t and t.get("conclusion") != "suggested":  # an innocent explanation survived the pro/contra trial
+            return "review", f"trial: {t.get('reason', '')}"[:600]
         return "suggested", f"{len(met)} of 3 checks met: they acted and the money is tied to them; confidence {a.get('confidence', 0):.0%}"
     if "knowledge" not in met:
-        return "review", "no document shows this person acted (money received alone can be a mis-sent payment)"
+        return "review", "no document shows this person acted (money received alone can be a mis-sent payment)" + pointer
     if "benefit" not in met:
         return "review", "no document ties the money to this person (control breach only: decoy risk)"
     if len(met) < 2:

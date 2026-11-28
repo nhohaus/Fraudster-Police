@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-4-neon"          # strongest: reasoning, case narratives
     gemini_fast_model: str = "gemini-3.8-flash"  # cheap: bulk document extraction
     gemini_api_key: str = ""
+    # Pro/contra trial before a case is suggested (trial.py). Prosecution and defense use trial_argue_model
+    # (empty = gemini_fast_model: same outcomes in the practice replay, faster); the judge always uses gemini_model.
+    trial_enabled: bool = True
+    trial_argue_model: str = ""
     gradium_api_key: str = ""
 
     # Basic-auth password for the hosted app (Cloud Run). Empty = no auth (local dev).

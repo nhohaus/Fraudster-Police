@@ -11,6 +11,14 @@ never by ledger signals alone. This module looks for exactly those ties in the d
   hard  RECORD_CREATED_BY              a people record was created by this person
   hard  BANK_DETAILS_CHANGED_BY        bank details / remittance account changed by this person
   hard  CLAIM_EXCEEDS_RECEIPT          claim lines with no matching receipt total (every line had a receipt)
+  hard  APPROVAL_SET_BY_OTHER          change history: someone recorded an approval under ANOTHER person's id
+                                       (the ledger then shows the other person as approver; the changer acted)
+  hard  PAYEE_IDENTITY_MISMATCH        a payee account keyed under a registered company's name, but the keyed
+                                       address differs from the registry / vendor master (person_hint = who keyed it)
+  hard  DIVERTED_TO_OTHER_HOLDER       the person changed bank details / created the payee record and the account is
+                                       held by someone who is not the payee, the supplier or its owners
+  soft  CLAIM_SUBMITTED_BY             the claimant of an expense claim (an act of their own, unlike a payslip)
+  soft  SELF_APPROVAL_RECORDED         change history: the person recorded an approval under their own id
   soft  everything else: staff warnings in correspondence, identical timesheets, payee without name,
         control overrides, who onboarded a supplier, requester who also accepted the goods, a leaver set back
         to active payroll (withdrawn resignations look the same) ...
@@ -37,7 +45,7 @@ from pathlib import Path
 from .config import settings
 from .db import client, query_dicts
 
-VERSION = 1  # bump when the parsers change: stored links of older versions are recomputed
+VERSION = 2  # bump when the parsers change: stored links of older versions are recomputed
 
 DDL = """CREATE TABLE IF NOT EXISTS hard_links (
     transaction_id String, link_type LowCardinality(String), strength LowCardinality(String),
@@ -97,6 +105,10 @@ def _csv_rows(text: str | None, header_startswith: str) -> list[dict]:
             return [dict(zip(hdr, r)) for r in rows[1:]
                     if r and len(r) >= 2 and not r[0].startswith("None recorded") and r[0] != hdr[0]]
     return []
+
+
+def _norm(v: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (v or "").lower()).strip()
 
 
 def _amount(v: str | None) -> float | None:
@@ -281,9 +293,51 @@ def links(tx: str, docs: list[tuple[str, str, dict]], staff: dict[str, str],
                 add("LEAVER_REACTIVATED_BY", "soft", by_whom,
                     f"{ch.get('Record')} set from leaver back to active payroll by {by_whom} on {ch.get('Changed at')} "
                     "(a withdrawn resignation looks the same: check the correspondence)", [did])
+            if field == "approval" and (m := re.match(r"approved as (p-\d+)", new)):
+                changer = re.search(r"p-\d+", by_whom)
+                if changer and changer.group(0) != m.group(1):
+                    add("APPROVAL_SET_BY_OTHER", "hard", by_whom,
+                        f"{ch.get('Record')}: approval recorded by {by_whom} under the id of {m.group(1)} on "
+                        f"{ch.get('Changed at')} (the ledger approver did not act)", [did])
+                elif changer:
+                    add("SELF_APPROVAL_RECORDED", "soft", by_whom,
+                        f"{ch.get('Record')}: {by_whom} recorded the approval themselves on {ch.get('Changed at')}", [did])
             if "overridden" in field + " " + new:
                 add("CONTROL_OVERRIDDEN_BY", "soft", by_whom,
                     f"{field} overridden by {by_whom} (often the processor: check who instructed)", [did])
+
+    # 3b. payee account keyed under a company's name with an address the registry / vendor master does not show
+    registered = {_norm(f.get("entity")): (did, f.get("address")) for did, _, f in by.get("registry_extract", []) if f.get("entity")}
+    for did, _, f in by.get("vendor_master", []):
+        if f.get("Name") and f.get("Registered address"):
+            registered.setdefault(_norm(f["Name"]), (did, f["Registered address"]))
+    for did, _, f in by.get("payee_setup", []):
+        reg = registered.get(_norm(f.get("payee_name")))
+        if reg and f.get("keyed_by") and f.get("address") and reg[1] and _norm(f["address"]) != _norm(reg[1]):
+            add("PAYEE_IDENTITY_MISMATCH", "hard", f["keyed_by"],
+                f"account {f.get('account')} keyed by {f['keyed_by']} as {f['payee_name']} at {f['address']}, "
+                f"but the registered address is {reg[1]}", [did, reg[0]])
+
+    # 3c. the person set up where the money goes (changed bank details / created the payee's record) and the
+    #     account is held by someone who is neither the payee, the supplier nor its registered owners
+    intended = {_norm(n) for n in [entry_payee[1] if entry_payee else None]
+                + [f.get("Name") for _, _, f in by.get("vendor_master", [])]
+                + [f.get("entity") for _, _, f in by.get("registry_extract", [])]
+                + [n for _, _, f in by.get("registry_extract", []) for n in f.get("people", [])]
+                + [f.get("employee") for f in files]
+                + [h["name"] for f in files for h in f.get("household", [])] if n}  # a joint/household account is not a diversion
+    setups = [x for x in out if x["link_type"] in ("BANK_DETAILS_CHANGED_BY", "RECORD_CREATED_BY") and x["strength"] == "hard"]
+    for did, _, f in by.get("account_holder", []):
+        holder = f.get("holder") or ""
+        if not setups or not holder or holder.startswith("name as keyed") or not intended or _norm(holder) in intended:
+            continue
+        for x in setups:
+            acct = f.get("account") or ""
+            if x["link_type"] == "BANK_DETAILS_CHANGED_BY" and acct and acct not in x["detail"]:
+                continue  # a change to some other account
+            add("DIVERTED_TO_OTHER_HOLDER", "hard", x["person_hint"],
+                f"{x['person_hint']} set up the payment ({x['link_type']}) and account {acct} is held by {holder}, "
+                f"who is not the payee, the supplier or its registered owners", [*x["document_ids"], did])
 
     # 4. registry owners / officers who are staff or household
     for did, _, f in by.get("registry_extract", []):
@@ -310,6 +364,9 @@ def links(tx: str, docs: list[tuple[str, str, dict]], staff: dict[str, str],
         for w in f.get("warnings", []):
             add("STAFF_WARNING", "soft", None, w, [did])
     claims = by.get("claim_form", [])
+    for did, _, f in claims:
+        if f.get("claimant"):
+            add("CLAIM_SUBMITTED_BY", "soft", who(f["claimant"]), f"claim {f.get('total_claimed')} submitted by {f['claimant']}", [did])
     receipts = [(did, _amount(f.get("total"))) for did, _, f in by.get("expense_receipt", []) if _amount(f.get("total"))]
     if claims and receipts:
         lines = claims[0][2].get("lines", [])

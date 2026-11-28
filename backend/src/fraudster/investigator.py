@@ -112,7 +112,9 @@ soft = context such as staff warnings); you may also find them in the documents 
 link you need a second attribution point (knowledge, benefit or concealment), each backed by a document id
 from the list provided. A control breach (self-approval, override, approval over a limit) without a money
 link is never enough. Approvers and processors are bystanders unless a document shows them creating or
-changing the record or tied to the account. Name the responsible person, which may differ from the lead (a
+changing the record or tied to the account. The approver on the ledger line may not be who approved: the entry's
+change history can show someone else recording the approval under the approver's id (that person acted, the
+named approver did not) - check it before naming an approver. Name the responsible person, which may differ from the lead (a
 supplier lead points to the employee behind it). Explain why the clerk or approver on the ledger line is not
 to blame when that holds. Never invent names, ids or documents."""
 
@@ -205,9 +207,11 @@ def _hypotheses(dataset: str) -> list[dict]:
     return rows
 
 
-def _held_facts(dataset: str, run_id: str) -> dict[str, dict]:
+def _held_facts(dataset: str, run_id: str, only: set[str] | None = None) -> dict[str, dict]:
+    """Facts of the entries this run holds (only those in `only`, if given: one lead need not read them all)."""
     out = {}
-    for tx in sorted(runs.requested(dataset, run_id)):
+    held = runs.requested(dataset, run_id)
+    for tx in sorted(held & only if only is not None else held):
         try:
             f = evidence.extract(dataset, tx)
         except Exception as e:  # noqa: BLE001 - AI reading failed: the free rule-based links still count
@@ -286,10 +290,13 @@ def _lead_entries(dataset: str, lead_type: str, lead_id: str) -> set[str]:
     return {r["entry_number"] for r in rows if r["entry_number"]}
 
 
-def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: str = "") -> dict:
-    """Who is responsible for this lead, judged only on documents held in this run."""
-    held = _held_facts(dataset, run_id)
-    related = {tx: f for tx, f in held.items() if tx in _lead_entries(dataset, lead_type, lead_id)} or held
+def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: str = "",
+           extra: set[str] | frozenset[str] = frozenset()) -> dict:
+    """Who is responsible for this lead, judged only on documents held in this run for this lead: its flagged
+    entries plus `extra` (entries requested for it, e.g. its hypothesis picks or a settling entry)."""
+    lead_entries = _lead_entries(dataset, lead_type, lead_id) | set(extra)
+    held_ids = runs.requested(dataset, run_id)
+    related = _held_facts(dataset, run_id, lead_entries)  # never another lead's documents (cross-case contamination)
     if not related:
         return {"recommendation": "request_more", "reasoning": "No documents held for this lead in this run yet.",
                 "confidence": 0, "summary": "nothing to assess yet"}
@@ -298,7 +305,11 @@ def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: s
               + json.dumps(related, default=str)[:60_000] + f"\nDocument ids you may cite: {sorted(docs)}")
     a = _ask(settings().gemini_model, SYSTEM_ASSESS, prompt, Assessment)
     a["document_ids"] = [d for d in a.get("document_ids", []) if d in docs][:20]
-    a["transaction_ids"] = [t for t in a.get("transaction_ids", []) if t in held or t in _lead_entries(dataset, lead_type, lead_id)][:100]
+    a["transaction_ids"] = [t for t in a.get("transaction_ids", []) if t in held_ids or t in lead_entries][:100]
+    if a.get("recommendation") == "drop" and any(x.get("link_type") == "STAFF_WARNING" for f in related.values()
+                                                  for x in f.get("hard_links", [])):
+        a["recommendation"] = "request_more"  # staff saw something off: never drop on the first entry
+        a["drop_blocked"] = "a staff warning in the correspondence: look at a second entry before dropping"
     # Resolve the responsible person against the staff directory.
     name = (a.get("responsible_name") or "").strip()
     match = query_dicts(dataset, "SELECT person_id, employee_no, title FROM people WHERE name = {n:String} OR person_id = {p:String} LIMIT 1",
@@ -316,9 +327,12 @@ def _hard_link_check(dataset: str, a: dict, related: dict[str, dict]) -> None:
     pid, name = a.get("responsible_person_id") or "", (a.get("responsible_name") or "").strip()
     if not name and not pid:
         return
+    from .autorun import _names
     mine = [x for f in related.values() for x in f.get("hard_links", [])
-            if x.get("strength") == "hard" and ((pid and pid in x.get("person_hint", "")) or (name and name in x.get("person_hint", "")))]
+            if x.get("strength") == "hard" and _names(x, pid, name)]
     a["hard_links"] = mine
+    # Every document link on the case's entries (any person, hard or soft): the verdict checks who acted from these.
+    a["links"] = [x for f in related.values() for x in f.get("hard_links", [])][:80]
     if mine or a.get("recommendation") != "accuse":
         return
     rows = query_dicts(dataset, "SELECT control_breach_only FROM person_scores WHERE person_id = {p:String}", {"p": pid}) if pid else []
