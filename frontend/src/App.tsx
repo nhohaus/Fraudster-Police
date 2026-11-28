@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { get } from './api'
+import Guide from './Guide'
 import Investigate from './Leads'
 import Ledger from './Ledger'
 import Runs from './Runs'
 import { type Run, saveRun, savedRun } from './runStore'
 
 type Usage = { remote: { metered_units: number }; local_units: number; budget: number }
-type View = 'investigate' | 'ledger' | 'runs'
+type View = 'investigate' | 'guide' | 'ledger' | 'runs'
 
 export default function App() {
   const [view, setView] = useState<View>('investigate')
@@ -33,6 +34,7 @@ export default function App() {
         <div className="brand"><span className="logo">FP</span>Fraudster Police <small>Audit Clue</small></div>
         <nav className="nav">
           <button className={view === 'investigate' ? 'on' : ''} onClick={() => setView('investigate')}>Investigate</button>
+          <button className={view === 'guide' ? 'on' : ''} onClick={() => setView('guide')}>AI guide</button>
           <button className={view === 'ledger' ? 'on' : ''} onClick={() => setView('ledger')}>Ledger</button>
           <button className={view === 'runs' ? 'on' : ''} onClick={() => setView('runs')}>Runs</button>
         </nav>
@@ -48,6 +50,7 @@ export default function App() {
         </div>
       </header>
       {view === 'investigate' && <Investigate key={runId} runId={runId} onSpent={refresh} />}
+      {view === 'guide' && <Guide run={run} onSpent={refresh} />}
       {view === 'ledger' && <Ledger runId={runId} onSpent={refresh} />}
       {view === 'runs' && <Runs runs={runs} current={runId} onSwitch={switchRun} onChanged={refresh} />}
     </>

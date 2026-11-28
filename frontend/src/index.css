@@ -205,3 +205,52 @@ h4 { margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing
 .linkish { border: 0; background: none; padding: 0; color: var(--ink); text-align: left; }
 @media (max-width: 860px) { .formgrid { grid-template-columns: 1fr; } .runbox span:last-child { display: none; } }
 .lines th.num { text-align: right; }
+
+/* ---------- AI guide ---------- */
+.guide { max-width: 900px; }
+.guide-head { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+.guide-head h1 { margin: 0; font-size: 22px; }
+.guide-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.autobox { display: inline-flex; gap: 4px; }
+.autobox select { font: inherit; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 5px 6px; background: var(--panel); color: var(--ink); }
+.thinking { background: var(--accent-soft); }
+.notice.ok { background: var(--ok-soft); }
+.spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; display: inline-block; animation: spin .8s linear infinite; flex: none; margin-top: 2px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.timeline { list-style: none; padding: 0; margin: 4px 0 0; display: grid; gap: 12px; }
+.tl { display: grid; grid-template-columns: 28px 1fr; gap: 10px; }
+.tl-dot { width: 26px; height: 26px; border-radius: 50%; background: var(--panel); border: 1px solid var(--line); display: grid; place-items: center; font-size: 12px; color: var(--muted); margin-top: 10px; }
+.tl.proposed .tl-dot { background: var(--accent); color: #fff; border-color: var(--accent); }
+.tl.skipped .tl-card { opacity: .6; }
+.tl-card { padding: 12px 16px; display: grid; gap: 8px; }
+.tl.proposed .tl-card { border-color: var(--accent); }
+.tl-top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.tl-top .tag { margin: 0 0 0 auto; }
+.tl-why { margin: 0; color: var(--ink-2); }
+.tl-small { font-size: 12px; margin: 0; }
+.tl-result { margin: 0; font-size: 13px; background: var(--panel-2); border-radius: 8px; padding: 8px 10px; }
+.tl-entries { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.tl-entries .tag { margin: 0; }
+.tl-buttons { display: flex; gap: 8px; }
+.tag.clickable { border: 0; cursor: pointer; }
+.tag.clickable:hover { background: var(--accent-soft); color: var(--accent); }
+.tag.status-proposed { background: var(--accent-soft); color: var(--accent); }
+.tag.status-done { background: var(--ok-soft); color: var(--ok); }
+.tag.status-failed { background: var(--high-soft); color: var(--high); }
+.assess { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
+.assess-top { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.assess-name { font-size: 16px; font-weight: 650; }
+.conf { margin-left: auto; display: grid; gap: 3px; font-size: 12px; color: var(--muted); min-width: 120px; }
+.conf-bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.conf-bar i { display: block; height: 100%; background: var(--accent); }
+.crits { display: grid; gap: 4px; }
+.crit { display: grid; grid-template-columns: 20px 1fr; gap: 6px; font-size: 13px; }
+.crit .mark { font-weight: 700; color: var(--muted); }
+.crit.met .mark { color: var(--ok); }
+.dialog { position: fixed; z-index: 21; top: 6vh; left: 50%; transform: translateX(-50%); width: min(760px, 94vw); max-height: 88vh; overflow: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 48px rgba(0,0,0,.2); }
+.field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.field textarea { font: inherit; font-size: 13px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; resize: vertical; }
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.confirm { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+@media (max-width: 860px) { .field-row { grid-template-columns: 1fr; } .guide-actions { margin-left: 0; } }

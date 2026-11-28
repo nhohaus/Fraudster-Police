@@ -53,6 +53,22 @@ A **run** is a fresh attempt. Use one whenever you want to try a different appro
 - *Compare runs* shows run units, real units, documents and, once we send accusations, people found and
   units per person found. **Fewer units for the same people found wins.**
 
+## AI guide: let the AI investigate (you stay in charge)
+
+**AI guide** tab, inside the run you picked:
+
+1. **Suggest next step**: the AI reads the leads and the documents this run holds, then proposes one step:
+   request the documents of an entry (shows the cost), assess a case, or stop. Thinking takes about a minute.
+2. **Approve** or **Skip** it. Requests from the team's cache cost no real units.
+3. An **assessment** names who the documents point to, with three checks: knowledge, benefit (a money link) and
+   concealment. Accuse only with at least two, backed by documents. A red **"No money link"** box means it may be a
+   decoy: on Practice both wrong accusations were control breaches with no money tied to the person.
+4. **Review accusation…** opens the draft. Edit it, press **Check**, tick "I reviewed…", then send. Nothing is ever
+   sent automatically. On Practice you see right/wrong at once; in the Final a wrong accusation counts against us.
+
+**Autopilot** lets the AI take several steps on its own (up to the run's unit budget). It never accuses.
+Give the run a unit budget when you create it so autopilot can't overspend.
+
 ## Practice vs Final
 
 - **Practice (Saturday):** small company, 6 people to find. Accusations get an instant right/wrong. Units don't count.
