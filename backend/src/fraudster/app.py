@@ -64,6 +64,14 @@ def health():
     return {"ok": True, "dataset": settings().dataset}
 
 
+@app.get("/api/health/llm")
+def health_llm():
+    """Checks that Gemini (Vertex AI) is reachable with this runtime's credentials."""
+    from .llm import generate
+    s = settings()
+    return {"model": s.gemini_fast_model, "reply": generate("Reply with exactly: ok", model=s.gemini_fast_model)}
+
+
 @app.get("/api/usage")
 def usage(dataset: str | None = None):
     c = PbcClient(ds(dataset))
