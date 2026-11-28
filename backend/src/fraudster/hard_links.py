@@ -17,6 +17,10 @@ never by ledger signals alone. This module looks for exactly those ties in the d
                                        address differs from the registry / vendor master (person_hint = who keyed it)
   hard  DIVERTED_TO_OTHER_HOLDER       the person changed bank details / created the payee record and the account is
                                        held by someone who is not the payee, the supplier or its owners
+  hard  TARGET_MET_BY_LATER_CREDITED   incentive statement: the target was reached only with sales credited after the period
+  soft  TARGET_MISSED_ANYWAY           incentive statement: target missed even with those sales (no motive from it)
+  soft  INSTRUCTION_BY                 the author of a request in the correspondence (date an invoice this month,
+                                       amounts as submitted, bank details changed, invoice reissued)
   soft  CLAIM_SUBMITTED_BY             the claimant of an expense claim (an act of their own, unlike a payslip)
   soft  SELF_APPROVAL_RECORDED         change history: the person recorded an approval under their own id
   soft  everything else: staff warnings in correspondence, identical timesheets, payee without name,
@@ -45,12 +49,18 @@ from pathlib import Path
 from .config import settings
 from .db import client, query_dicts
 
-VERSION = 2  # bump when the parsers change: stored links of older versions are recomputed
+VERSION = 4  # bump when the parsers change: stored links of older versions are recomputed
 
 DDL = """CREATE TABLE IF NOT EXISTS hard_links (
     transaction_id String, link_type LowCardinality(String), strength LowCardinality(String),
     person_hint String, detail String, document_ids Array(String), version UInt16, extracted_at DateTime64(3)
 ) ENGINE = MergeTree ORDER BY (transaction_id, extracted_at)"""
+# Personnel files seen with ANY entry: household members and home addresses, so a household money link holds when
+# the personnel file arrived with another entry than the account holder record.
+DDL_HOUSEHOLDS = """CREATE TABLE IF NOT EXISTS staff_households (
+    person_id String, employee String, home_address String, member String, relation String, member_address String,
+    document_id String, transaction_id String, at DateTime64(3)
+) ENGINE = ReplacingMergeTree(at) ORDER BY (person_id, member)"""
 
 NAME = r"[A-Z][a-z]+ [A-Z]\. [A-Z][a-z]+"
 PERSON = NAME + r" \(p-\d+\)"
@@ -67,6 +77,10 @@ WARNINGS = [
     (r"My bank details have changed", "bank detail change request"),
     (r"asks for .{0,30}? to be dated this month", "sales: invoice date request"),
 ]
+
+# Warnings that are requests by the message's author (an act of theirs), not observations by staff.
+AUTHOR_REQUESTS = {"sales: invoice date request", "claimant insists on amounts", "bank detail change request",
+                   "invoice said to be reissued"}
 
 DOC_TYPES = ["payee_setup", "account_holder", "personnel_file", "entry_change_history", "vendor_change_history",
              "bank_change_history", "registry_extract", "vendor_master", "customer_master", "timesheet",
@@ -174,8 +188,12 @@ def parse(filename: str, text: str | None) -> dict:
         pattern = {(r.get("Regular hours"), r.get("Overtime hours")) for r in rows}
         return {"months": len(rows), "identical_hours": len(rows) >= 4 and len(pattern) == 1}
     if kind == "entry_correspondence":
+        # messages start with "<Name (p-id)> <date time>": who wrote each request
+        parts = re.split(r"(" + PERSON + r")\s*(?=\d{4}-\d{2}-\d{2} \d{2}:\d{2})", t)
+        authored = sorted({(parts[i], label) for i in range(1, len(parts) - 1, 2) for pat, label in WARNINGS
+                           if label in AUTHOR_REQUESTS and re.search(pat, parts[i + 1].split("To:")[-1], re.IGNORECASE)})
         return {"warnings": sorted({label for pat, label in WARNINGS if re.search(pat, t, re.IGNORECASE)}),
-                "people": sorted(set(re.findall(PERSON, t)))}
+                "people": sorted(set(re.findall(PERSON, t))), "authored": [list(x) for x in authored]}
     if kind == "purchase_order":
         return {"requested_by": _grab(r"Requested by\s*(" + PERSON + ")", t),
                 "terms_days": _grab(r"Payment terms\s*(\d+) days", t)}
@@ -192,21 +210,24 @@ def parse(filename: str, text: str | None) -> dict:
     if kind == "expense_receipt":
         return {"total": _grab(r"Total\s*USD\s*([\d,.]+)", t)}
     if kind == "incentive_statement":
-        rows = _csv_rows(text, "Period,Prior year booked")
-        return rows[0] if rows else {}
+        raw = text or ""
+        rows = _csv_rows(raw, "Period,Prior year booked")
+        return {**(rows[0] if rows else {}), "employee": _grab(r"Employee,\s*(" + NAME + ")", raw),
+                "person_id": _grab(r"Person ID,\s*(p-\d+)", raw)}
     return {}
 
 
 # ---------- hard-link checks ----------
 def links(tx: str, docs: list[tuple[str, str, dict]], staff: dict[str, str],
           payslip_owner: Callable[[str], tuple[str, str] | None] = lambda _e: None,
-          entry_payee: tuple[str, str] | None = None) -> list[dict]:
+          entry_payee: tuple[str, str] | None = None, known_files: list[dict] | None = None) -> list[dict]:
     """Links for one entry.
 
     docs: (document_id, filename, parsed facts) of the entry's documents.
     staff: lower-case name -> person_id (staff directory).
     payslip_owner: entry number -> (person_id, name) of the employee a payslip entry paid, if any.
     entry_payee: (person_id, name) this entry pays (payslip / expense claim), if known.
+    known_files: personnel facts (employee, person_id, home_address, household) seen with OTHER entries.
     """
     by: dict[str, list[tuple[str, str, dict]]] = {}
     for did, fn, fc in docs:
@@ -228,8 +249,10 @@ def links(tx: str, docs: list[tuple[str, str, dict]], staff: dict[str, str],
         return f"{name} ({pid})" if pid else name
 
     files = [f for _, _, f in by.get("personnel_file", []) if f.get("employee")]
-    # household member (lower-case name) -> (relation, staff member whose file lists them)
-    household = {h["name"].lower(): (h["relation"], f) for f in files for h in f.get("household", [])}
+    here = {f.get("person_id") for f in files}
+    other_files = [f for f in known_files or [] if f.get("person_id") not in here]
+    # household member (lower-case name) -> (relation, staff member whose file lists them), from any held file
+    household = {h["name"].lower(): (h["relation"], f) for f in [*other_files, *files] for h in f.get("household", [])}
 
     def file_owner(f: dict) -> str:
         return f"{f['employee']} ({f['person_id']})" if f.get("person_id") else f["employee"]
@@ -264,7 +287,7 @@ def links(tx: str, docs: list[tuple[str, str, dict]], staff: dict[str, str],
             rel, owner = household[h]
             add("HOLDER_IS_HOUSEHOLD", "hard", file_owner(owner),
                 f"account {acct} is held by {holder}, {rel} of {owner['employee']}", [did])
-        for x in files:
+        for x in [*files, *other_files]:
             if f.get("address") and f.get("address") == x.get("home_address") and h != (x.get("employee") or "").lower():
                 add("HOLDER_AT_STAFF_ADDRESS", "hard", file_owner(x),
                     f"account {acct} holder {holder} lives at {x['employee']}'s home address {f['address']}", [did])
@@ -363,6 +386,23 @@ def links(tx: str, docs: list[tuple[str, str, dict]], staff: dict[str, str],
     for did, _, f in by.get("entry_correspondence", []):
         for w in f.get("warnings", []):
             add("STAFF_WARNING", "soft", None, w, [did])
+        for author, label in f.get("authored", []):
+            add("INSTRUCTION_BY", "soft", author, f"{author} wrote: {label}", [did])
+    # incentive statements: did the target depend on sales credited after the period?
+    for did, _, f in by.get("incentive_statement", []):
+        target, booked = _amount(f.get("Target")), _amount(f.get("Booked"))
+        credited = _amount(f.get("Credited after the period")) or 0.0
+        person = f"{f['employee']} ({f['person_id']})" if f.get("employee") and f.get("person_id") else f.get("employee")
+        if not person or target is None or booked is None or credited <= 0:
+            continue
+        if booked >= target > booked - credited:
+            add("TARGET_MET_BY_LATER_CREDITED", "hard", person,
+                f"{f.get('Period')}: booked {booked:,.2f} reached the target {target:,.2f} only with {credited:,.2f} "
+                f"credited after the period (payout {f.get('Payout')}, clawback {f.get('Clawback due')})", [did])
+        elif booked < target:
+            add("TARGET_MISSED_ANYWAY", "soft", person,
+                f"{f.get('Period')}: booked {booked:,.2f} stayed below the target {target:,.2f} even with the "
+                f"{credited:,.2f} credited after the period: no target depended on them", [did])
     claims = by.get("claim_form", [])
     for did, _, f in claims:
         if f.get("claimant"):
@@ -381,21 +421,103 @@ def links(tx: str, docs: list[tuple[str, str, dict]], staff: dict[str, str],
 
 
 # ---------- storage + entry points ----------
+_ready: set[str] = set()
+
+
 def ensure(dataset: str) -> None:
+    if dataset in _ready:  # once per process
+        return
     client(dataset).command(DDL)
+    client(dataset).command(DDL_HOUSEHOLDS)
+    _ready.add(dataset)
+
+
+def _remember_households(dataset: str, tx: str, docs: list[tuple[str, str, dict]]) -> None:
+    now = datetime.fromtimestamp(time.time(), UTC)
+    rows = []
+    for did, fn, f in docs:
+        if doc_type(fn) == "personnel_file" and f.get("person_id"):
+            base = [f["person_id"], f.get("employee") or "", f.get("home_address") or ""]
+            rows.append([*base, "", "", "", did, tx, now])  # the home address alone
+            rows += [[*base, h["name"], h["relation"], h.get("address") or "", did, tx, now] for h in f.get("household", [])]
+    if not rows:
+        return
+    try:  # only facts not known yet: re-reading a file must not make every stored link look stale
+        known = {(r["person_id"], r["member"], r["relation"], r["member_address"], r["home_address"]) for r in query_dicts(
+            dataset, """SELECT person_id, member, relation, member_address, home_address FROM staff_households FINAL
+                        WHERE person_id IN {p:Array(String)}""", {"p": sorted({r[0] for r in rows})})}
+    except Exception:  # noqa: BLE001
+        known = set()
+    rows = [r for r in rows if (r[0], r[3], r[4], r[5], r[2]) not in known]
+    if rows:
+        client(dataset).insert("staff_households", rows, column_names=[
+            "person_id", "employee", "home_address", "member", "relation", "member_address", "document_id",
+            "transaction_id", "at"])
+
+
+def _known_files(dataset: str, docs: list[tuple[str, str, dict]]) -> list[dict]:
+    """Personnel facts from other entries for the account holders, addresses and registry people of these docs."""
+    names, addrs = set(), set()
+    for _, fn, f in docs:
+        k = doc_type(fn)
+        if k == "account_holder":
+            names.add(f.get("holder") or "")
+            addrs.add(f.get("address") or "")
+        elif k == "registry_extract":
+            names |= set(f.get("people") or [])
+        elif k == "payee_setup":
+            addrs.add(f.get("address") or "")
+    names.discard("")
+    addrs.discard("")
+    if not names and not addrs:
+        return []
+    try:
+        rows = query_dicts(dataset, """
+            SELECT person_id, any(employee) AS employee, any(home_address) AS home_address,
+                   groupArrayIf((member, relation, member_address), member != '') AS hh
+            FROM staff_households FINAL
+            WHERE person_id IN (SELECT person_id FROM staff_households FINAL
+                                WHERE member IN {n:Array(String)} OR home_address IN {a:Array(String)})
+            GROUP BY person_id""", {"n": sorted(names), "a": sorted(addrs)})
+    except Exception as e:  # noqa: BLE001 - table not there yet
+        print(f"[hard_links] households unavailable: {e}")
+        return []
+    return [{"employee": r["employee"], "person_id": r["person_id"], "home_address": r["home_address"],
+             "household": [{"name": m, "relation": rel, "address": ad} for m, rel, ad in r["hh"]]} for r in rows]
+
+
+_hh_seen: dict[str, tuple[float, datetime | None]] = {}
+
+
+def _households_changed_at(dataset: str) -> datetime | None:
+    """When a personnel file was last remembered (checked at most every 30 s)."""
+    hit = _hh_seen.get(dataset)
+    if hit and time.time() - hit[0] < 30:
+        return hit[1]
+    try:
+        rows = query_dicts(dataset, "SELECT max(at) AS at FROM staff_households")
+        at = rows[0]["at"] if rows and rows[0]["at"] and rows[0]["at"].year > 1970 else None
+    except Exception:  # noqa: BLE001
+        at = None
+    _hh_seen[dataset] = (time.time(), at)
+    return at
 
 
 def _stored(dataset: str, txs: list[str]) -> dict[str, list[dict]]:
     rows = query_dicts(dataset, """
-        SELECT transaction_id, link_type, strength, person_hint, detail, document_ids, version FROM hard_links
+        SELECT transaction_id, link_type, strength, person_hint, detail, document_ids, version, extracted_at FROM hard_links
         WHERE transaction_id IN {t:Array(String)}
           AND (transaction_id, extracted_at) IN (SELECT transaction_id, max(extracted_at) FROM hard_links
                                                  WHERE transaction_id IN {t:Array(String)} GROUP BY transaction_id)
     """, {"t": txs})
     out: dict[str, list[dict]] = {}
+    hh_at = _households_changed_at(dataset)
     for r in rows:
+        at = r.pop("extracted_at")
         if r.pop("version") < VERSION:
             continue  # parsed by an older version: recompute
+        if hh_at and at and at.replace(tzinfo=None) < hh_at.replace(tzinfo=None):
+            continue  # a personnel file arrived since (maybe with another entry): households may tie this one now
         lst = out.setdefault(r["transaction_id"], [])
         if r["link_type"]:  # empty link_type = "read, nothing found" marker
             r["document_ids"] = list(r["document_ids"])
@@ -437,7 +559,12 @@ def compute(dataset: str, tx: str) -> list[dict] | None:
         except Exception as e:  # noqa: BLE001 - one unreadable document must not hide the others
             print(f"[hard_links] {tx} {name}: {e}")
     staff, owner_of, payee = _lookups(dataset, tx, docs)
-    return links(tx, docs, staff, owner_of, payee)
+    try:  # remembering households must never cost us this entry's links
+        ensure(dataset)
+        _remember_households(dataset, tx, docs)
+    except Exception as e:  # noqa: BLE001
+        print(f"[hard_links] households for {tx} not stored: {e}")
+    return links(tx, docs, staff, owner_of, payee, _known_files(dataset, docs))
 
 
 def extract(dataset: str, tx: str, refresh: bool = False) -> list[dict]:

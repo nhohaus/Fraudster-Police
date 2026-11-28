@@ -190,3 +190,36 @@ def test_bank_change_to_an_unrelated_holder_is_a_diversion():
     own = CALLUM_HOLDER.replace("Maria A. Weswell", "Vexford Security LLC")  # changed to the supplier's own account
     docs[1] = ("d2", docs[1][1], own)
     assert not any(k == "DIVERTED_TO_OTHER_HOLDER" for k, _ in _kinds("GJ-2025-0033888", docs, STAFF))
+
+
+def test_household_from_a_personnel_file_held_with_another_entry():
+    holder = CALLUM_HOLDER
+    callum_file = {"employee": "Callum E. Northwood", "person_id": "p-00019", "home_address": "7454 Quarry Lane; Eastmere",
+                   "household": [{"name": "Maria A. Weswell", "relation": "partner", "address": "7454 Quarry Lane; Eastmere"}]}
+    docs = [("d2", "account_holder-ACCT-785719231206.html", parse("account_holder-x.html", holder))]
+    assert not links("GJ-1", docs, STAFF)
+    got = {(x["link_type"], x["person_hint"]) for x in links("GJ-1", docs, STAFF, known_files=[callum_file])}
+    assert ("HOLDER_IS_HOUSEHOLD", "Callum E. Northwood (p-00019)") in got
+
+
+OMAR_MAIL = ("Correspondence about a ledger entry GJ-2025-0039424 Messages found 2 Omar F. Carrman (p-00053) 2025-01-06 10:18 "
+             "To: Laura E. Winwood (p-00167) Invoice date INV-33845 The customer asks for INV-33845 to be dated this month. "
+             "Please release it when you can. Laura E. Winwood (p-00167) 2025-01-07 09:00 To: Omar F. Carrman (p-00053) Done.")
+INCENTIVE = ("Record,Incentive statement with credited invoices\r\nEmployee,Omar F. Carrman\r\nPerson ID,p-00053\r\n\r\n"
+             "Period,Prior year booked,Target,Booked,Payout,Paid in,Credited after the period,Clawback due,Clawback period\r\n"
+             "2025-Q4,6345825.24,{target},6446356.33,{payout},None recorded,40164.68,0.00,None recorded\r\n")
+
+
+def test_the_author_of_a_request_is_the_one_who_acted():
+    got = _kinds("GJ-2025-0039424", [("d1", "entry_correspondence-39424.html", OMAR_MAIL)])
+    assert ("INSTRUCTION_BY", "Omar F. Carrman (p-00053)") in got
+    assert not any(k == "INSTRUCTION_BY" and "Laura" in p for k, p in got)  # she only replied
+
+
+def test_incentive_statement_shows_whether_the_target_depended_on_later_credits():
+    met = INCENTIVE.format(target="6420000.00", payout="12000.00")  # 6,446,356 - 40,165 < 6,420,000 <= 6,446,356
+    assert ("TARGET_MET_BY_LATER_CREDITED", "Omar F. Carrman (p-00053)") in _kinds("T", [("d", "incentive_statement-p-00053.csv", met)])
+    missed = INCENTIVE.format(target="6536200.00", payout="0.00")
+    assert ("TARGET_MISSED_ANYWAY", "Omar F. Carrman (p-00053)") in _kinds("T", [("d", "incentive_statement-p-00053.csv", missed)])
+    beaten = INCENTIVE.format(target="5000000.00", payout="90000.00")  # met by far, credits or not
+    assert not _kinds("T", [("d", "incentive_statement-p-00053.csv", beaten)])

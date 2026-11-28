@@ -4,7 +4,7 @@
     generate("Summarise this invoice", files=[path])
 """
 
-from functools import lru_cache
+import threading
 from pathlib import Path
 
 from google import genai
@@ -16,13 +16,24 @@ MIME = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/html", ".
         ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".txt": "text/plain"}
 
 
-@lru_cache
+_lock = threading.Lock()
+_client: genai.Client | None = None
+
+
 def gemini() -> genai.Client:
-    return new_client()
+    """One client per process. Built under a lock: concurrent first calls used to build several, and the ones
+    discarded closed the connection pool the kept one shares ("client has been closed")."""
+    global _client
+    if _client is None:
+        with _lock:
+            if _client is None:
+                _client = new_client()
+    return _client
 
 
 def new_client() -> genai.Client:
-    """A client of its own (the cached one is shared by every thread; never close or replace it)."""
+    """Build a client. Use gemini() (one shared client per process): discarding extra clients closes the shared
+    connection pool under other threads."""
     s = settings()
     if s.gemini_use_vertex:
         return genai.Client(vertexai=True, project=s.gcp_project, location=s.gemini_location)

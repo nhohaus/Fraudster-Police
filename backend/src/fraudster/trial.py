@@ -27,13 +27,14 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from . import evidence, hard_links, runs
+from . import evidence, hard_links, records, runs
 from .config import settings
 from .db import query_dicts
 
 KINDS = Literal["routine_duty", "instructed_processor", "someone_else_acted", "approval_set_by_other",
                 "mis_sent_payment", "policy_allows", "declared_interest", "control_breach_without_benefit",
-                "corrected_error", "withdrawn_resignation", "household_member_alone", "one_off_overclaim", "other"]
+                "corrected_error", "withdrawn_resignation", "household_member_alone", "one_off_overclaim",
+                "genuine_return", "bill_and_hold", "real_capex", "documented_shrinkage", "normal_accrual", "other"]
 MAX_CANDIDATES = 40
 
 
@@ -48,7 +49,10 @@ class Prosecution(BaseModel):
     money: Point = Field(description="Where the money went and why that is not where it should go: an account of theirs or "
                                      "their household, or an account they themselves set up or redirected that the rightful "
                                      "payee does not hold; with documents")
-    intent: Point = Field(description="Why it was knowing, not an error: concealment, repetition, pressure, overriding a control")
+    motive: Point = Field(default_factory=lambda: Point(point=""),
+                          description="Books misstated only: the target, bonus, incentive or covenant the result served, with documents")
+    intent: Point = Field(description="Why it was knowing, not an error: concealment, repetition, pressure, overriding a "
+                                      "control, a reversal or credit after the period end")
     points: list[Point] = Field(default_factory=list, description="Further points, best first, at most 5")
 
 
@@ -85,9 +89,13 @@ SYSTEM_PROSECUTION = """You are the prosecutor in a fictional company's internal
 case that the named person KNOWINGLY took part in a scheme to take money: what they did themselves (keyed,
 approved, changed bank details, created a record, onboarded a supplier, claimed more than a receipt), where the
 money went (their own or household account, or an account they set up or redirected away from the rightful payee),
-and what they did to hide it. State the act, the money and the intent
-separately; every point must cite document ids from the list provided. If no document shows one of them, say so
-plainly in that point and cite nothing. Never invent names, ids, amounts or documents."""
+and what they did to hide it. State the act, the money and the intent separately.
+When the scheme is BOOKS MISSTATED (results made to look better, nobody pockets money: early or unshipped sales
+credited after period end, round trips, everyday costs booked as assets, stock not there, write-offs or accruals),
+state instead of the money the MOTIVE: the target, bonus, incentive or covenant the result served (incentive
+statements, minutes, covenant certificates among the company records). Every point must cite document ids from
+the list provided (company records by their rec:... id). If no document shows one of them, say so plainly in that
+point and cite nothing. Never invent names, ids, amounts or documents."""
 
 SYSTEM_DEFENSE = """You are defense counsel for the named employee in a fictional company's internal fraud hearing.
 List EVERY plausible innocent explanation of the facts, concretely for this person and these entries. Consider at
@@ -98,7 +106,12 @@ the change history); a mis-sent or mis-keyed payment that landed in their accoun
 (limits, allowances without receipts); an interest that was declared; a control breach (self-approval, override,
 over-limit) without any personal benefit; an error later corrected or refunded; a withdrawn or reversed
 resignation or termination; a household member, partner or flatmate acting alone; a one-off overclaim rather
-than a scheme. For each,
+than a scheme. When the scheme is BOOKS MISSTATED also test: a genuine customer return or dispute after period end;
+a bill-and-hold or other contract that allows billing before shipment; a real capital purchase or improvement; a
+documented stock shrinkage, damage or count error; a normal accrual or estimate reversed as usual; someone else
+instructing the booking; no target, bonus or covenant actually depending on it. The company records (policies,
+declared interests, minutes, covenant certificates) are free evidence: say whether they support or contradict an
+explanation and cite them by rec:... id. For each,
 say how plausible it is given the documents, which document or entry type would rule it out, and whether a
 document provided ALREADY contradicts it (cite it). Be honest: mark low plausibility when the documents make it
 far-fetched, but do not drop an explanation just because it is inconvenient. Never invent documents."""
@@ -110,9 +123,14 @@ explanations. Rule on each explanation with one status:
   done (an allowance without receipt below a stated limit, a declared interest); the documents show ANOTHER person
   performing the decisive act (changing the bank details, creating or reactivating the record, keying the payment)
   while this person only received or was named; the change history shows the approval recorded by someone else
-  under this person's id; a processor acted on someone else's documented instruction; the person broke a control (self-approval, override, over-limit)
-  but no document ties the money to them or their household; a document records a withdrawn resignation, a
-  reversal, a refund or a correction, or declares the interest; a document shows the payment was keyed to their account by someone else.
+  under this person's id; a processor acted on someone else's documented instruction; (MONEY TAKEN only) the person broke a control
+  (self-approval, override, over-limit) but no document ties the money to them or their household; a document records a withdrawn resignation, a
+  reversal, a refund or a correction, or declares the interest; a document shows the payment was keyed to their account by someone else. For BOOKS MISSTATED: a contract or
+  policy allows billing before shipment (bill-and-hold); the credit note or correspondence documents a genuine
+  return or dispute; a capital purchase approval or asset record shows real capex; a count or damage report
+  documents the shrinkage; the accrual follows a documented estimate; another person documented instructing it;
+  the target, bonus or covenant was met or missed regardless (the motive record shows nothing depended on it).
+  For BOOKS MISSTATED nobody pockets money: the absence of a money tie supports nothing.
 - unsupported: speculation that no document shows - an unseen scammer or spoofed email, a missing extra receipt,
   a hidden legitimate contract, a system glitch or migration, credentials misused, an unknown policy. When the
   person's OWN documented act moves money to an account of theirs or their household (or a claim exceeds its
@@ -176,16 +194,16 @@ def _argue_model() -> str:
     s = settings()
     return s.trial_argue_model or s.gemini_fast_model
 def _ask(system: str, prompt: str, schema: type[BaseModel], model: str | None = None) -> dict:
-    """One structured Gemini call on a client of its own, retried once (never touches the shared client)."""
+    """One structured Gemini call on the shared client, retried once. Never create or drop clients here: a
+    discarded client closes the connection pool the shared one uses (seen as "client has been closed")."""
     from google.genai import types
 
-    from .llm import new_client
+    from .llm import gemini
     cfg = types.GenerateContentConfig(system_instruction=system, response_mime_type="application/json",
                                       response_schema=schema, temperature=0.2)
     for attempt in (1, 2):
         try:
-            cl = new_client()  # keep the reference: a client garbage-collected mid-call closes its connection
-            res = cl.models.generate_content(model=model or settings().gemini_model, contents=prompt, config=cfg)
+            res = gemini().models.generate_content(model=model or settings().gemini_model, contents=prompt, config=cfg)
             return json.loads(res.text or "{}")
         except Exception:
             if attempt == 2:
@@ -194,11 +212,20 @@ def _ask(system: str, prompt: str, schema: type[BaseModel], model: str | None = 
     return {}
 
 
-def _case_text(a: dict, facts: dict[str, dict], docs: set[str]) -> str:
+def misstated(a: dict) -> bool:
+    return a.get("scheme_kind") == "books_misstated"
+
+
+def _case_text(a: dict, facts: dict[str, dict], docs: set[str], recs: list[dict]) -> str:
     claim = {k: a.get(k) for k in ("responsible_name", "responsible_person_id", "title", "headline", "reasoning",
-                                   "transaction_ids", "entry_actors", "hard_links", "money_link_from_document")}
-    return ("Accusation under trial (JSON):\n" + json.dumps(claim, default=str)[:8000]
+                                   "transaction_ids", "entry_actors", "hard_links", "money_link_from_document",
+                                   "target_rules", "motive", "co_with")}
+    kind = ("BOOKS MISSTATED (results made to look better; ledger signals: " + ", ".join(a.get("target_rules") or []) + ")"
+            if misstated(a) else "MONEY TAKEN")
+    return (f"Scheme under trial: {kind}\nAccusation under trial (JSON):\n" + json.dumps(claim, default=str)[:8000]
             + "\n\nEvidence: extracted facts per requested entry (JSON):\n" + json.dumps(facts, default=str)[:60_000]
+            + "\n\nCompany records (free, citable by id; policies, declared interests, motive records):\n"
+            + json.dumps(recs, default=str)
             + f"\n\nDocument ids you may cite: {sorted(docs)}")
 
 
@@ -213,14 +240,18 @@ def run(dataset: str, run_id: str, lead: dict, a: dict, rounds: int = 1) -> dict
     try:
         facts = gather(dataset, run_id, lead, a)
         docs = {d["document_id"] for f in facts.values() for d in f.get("documents", [])}
+        people = [a.get("responsible_name", ""), *(a.get("co_with") or [])]
+        cps = [lead.get("lead_name", "")] if lead.get("lead_type") == "counterparty" else []
+        recs = records.context(dataset, people, cps, motive=misstated(a))
+        docs |= recs["ids"]
         cands = candidates(dataset, run_id, lead, a)
-        case = _case_text(a, facts, docs)
+        case = _case_text(a, facts, docs, recs["documents"])
         with ThreadPoolExecutor(2) as pool:
             pro_f = pool.submit(_ask, SYSTEM_PROSECUTION, case + "\n\nMake the prosecution's case.", Prosecution, _argue_model())
             con_f = pool.submit(_ask, SYSTEM_DEFENSE, case + "\n\nList the innocent explanations.", Defense, _argue_model())
             pro, con = pro_f.result(), con_f.result()
         prosecution = [{"aspect": k, "point": (pro.get(k) or {}).get("point", ""),
-                        "document_ids": _keep_docs((pro.get(k) or {}).get("document_ids"), docs)} for k in ("act", "money", "intent")]
+                        "document_ids": _keep_docs((pro.get(k) or {}).get("document_ids"), docs)} for k in ("act", "motive" if misstated(a) else "money", "intent")]
         prosecution += [{"aspect": "other", "point": p.get("point", ""), "document_ids": _keep_docs(p.get("document_ids"), docs)}
                         for p in pro.get("points", [])[:5]]
         defense = [{"kind": e.get("kind", "other"), "explanation": e.get("explanation", ""),
@@ -233,7 +264,8 @@ def run(dataset: str, run_id: str, lead: dict, a: dict, rounds: int = 1) -> dict
                  + "\n\nDefense explanations, indexed (JSON):\n" + json.dumps(dict(enumerate(defense)))
                  + "\n\nCandidate entries not yet requested (free ledger lines, JSON):\n" + json.dumps(cands, default=str)
                  + "\n\nRule on every explanation.", Judgement)
-        return {**base, **decide(prosecution, defense, j, docs, {c["entry_number"] for c in cands}), "seconds": round(time.time() - t0, 1)}
+        return {**base, "scheme_kind": a.get("scheme_kind", "money_taken"),
+                **decide(prosecution, defense, j, docs, {c["entry_number"] for c in cands}), "seconds": round(time.time() - t0, 1)}
     except Exception as e:  # noqa: BLE001 - precision first: an untried case is not suggested
         return {**base, "conclusion": "review", "reason": f"the pro/contra trial could not run ({str(e)[:200]})",
                 "surviving": [], "settling_entry": None, "prosecution": [], "defense": [], "seconds": round(time.time() - t0, 1),
@@ -260,7 +292,7 @@ def decide(prosecution: list[dict], defense: list[dict], j: dict, docs: set[str]
             surviving.append({"kind": e["kind"], "explanation": e["explanation"]})
     if not defense:
         surviving.append({"kind": "other", "explanation": "the defense produced no explanations to test"})
-    unproven = [p["aspect"] for p in prosecution if p.get("aspect") in ("act", "money") and not p.get("document_ids")]
+    unproven = [p["aspect"] for p in prosecution if p.get("aspect") in ("act", "money", "motive") and not p.get("document_ids")]
     if unproven:  # the prosecution could not put a document behind the act or the money
         surviving.insert(0, {"kind": "other", "explanation": f"no document shows the person's {' and '.join(unproven)}"})
     settle = (j.get("settling_entry") or "").strip()

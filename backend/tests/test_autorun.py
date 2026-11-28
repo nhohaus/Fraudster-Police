@@ -155,3 +155,65 @@ def test_plan_document_actor_reuses_held_entries_and_stays_in_first_tier():
     fresh = [_h("counterparty", "New", ["N-1"], "Billing")]
     plan = autorun.plan_leads([[], [actor], fresh], 10, set(), skip_leads={("person", "p-9")}, skip_entries={"H-1"})
     assert [(lead["lead_id"], lead["entries"]) for lead in plan] == [("p-9", ["H-1", "H-2"]), ("New", ["N-1"])]
+
+
+def _misstated(**over):
+    a = {"responsible_name": "Omar", "responsible_person_id": "p-53", "confidence": 0.85, "recommendation": "accuse",
+         "scheme_kind": "books_misstated", "target_rules": ["R12c"], "entry_actors": [], "links": [],
+         "knowledge": {"met": True, "document_ids": ["doc-mail"]}, "benefit": {"met": False},
+         "motive": {"met": True, "document_ids": ["doc-incentive"]}, "concealment": {"met": True},
+         "transaction_ids": ["GJ-1"], "reasoning": "x" * 80}
+    a.update(over)
+    return a
+
+
+def test_books_misstated_needs_no_money_tie_but_act_motive_and_reversal():
+    a = _misstated(entry_actors=["p-53"])
+    assert autorun._verdict(a)[0] == "suggested"
+    assert autorun._verdict(_misstated())[0] == "review"  # booked by someone else, no act link: not shown acting
+    verdict, reason = autorun._verdict(_misstated(entry_actors=["p-53"], motive={"met": True, "document_ids": []}))
+    assert verdict == "review" and "target" in reason
+    verdict, reason = autorun._verdict(_misstated(entry_actors=["p-53"], concealment={"met": False}))
+    assert verdict == "review" and "reversal" in reason
+    verdict, reason = autorun._verdict(_misstated(entry_actors=["p-53"], target_rules=[]))
+    assert verdict == "review" and "ledger signal" in reason
+    a = _misstated(entry_actors=["p-53"], trial={"conclusion": "review", "reason": "a genuine return"})
+    assert autorun._verdict(a) == ("review", "trial: a genuine return")
+
+
+def test_two_responsible_people_become_two_cases_each_needing_their_own_act(monkeypatch):
+    inserted = []
+    monkeypatch.setattr(autorun, "client", lambda d: type("C", (), {"insert": lambda self, t, rows, column_names: inserted.extend(rows)})())
+    monkeypatch.setattr(autorun, "query_dicts", lambda d, sql, params=None: [
+        {"entry_number": t, "preparer_id": "p-1", "approver_id": ""} for t in (params or {}).get("t", [])]
+        if "FROM entries" in sql else [])
+    monkeypatch.setattr(autorun.settings(), "trial_enabled", False)
+    lead = _lead("Ann", "p-1", 0.9)
+    lead["assessment"]["also_responsible"] = [
+        {"name": "Ben", "person_id": "p-2", "act": "changed the bank details", "document_ids": ["doc-b"]},
+        {"name": "Cy", "person_id": "p-3", "act": "was told about it", "document_ids": []}]
+    lead["assessment"]["links"] = [{"link_type": "BANK_DETAILS_CHANGED_BY", "strength": "hard", "person_hint": "Ben (p-2)",
+                                    "document_ids": ["doc-b"]},
+                                   {"link_type": "SELF_APPROVAL_RECORDED", "strength": "soft", "person_hint": "Ann (p-1)",
+                                    "document_ids": ["doc-a"]}]
+    counts = autorun._conclude("practice", "r", "j", [lead])
+    by = {row[7]: row[6] for row in inserted}
+    assert by == {"p-1": "suggested", "p-2": "suggested", "p-3": "review"} and counts["suggested"] == 2
+
+
+def test_untried_co_person_is_not_suggested_while_the_trial_is_on():
+    a = _lead("Ann", "p-1", 0.9)["assessment"]
+    a["also_responsible"] = [{"name": "Ben", "person_id": "p-2", "act": "x", "document_ids": ["doc-b"]}]
+    a["links"] = [{"link_type": "BANK_DETAILS_CHANGED_BY", "strength": "hard", "person_hint": "Ben (p-2)", "document_ids": ["doc-b"]}]
+    ben = autorun.persons(a)[1]
+    ben["needs_trial"] = True
+    assert autorun._verdict(ben)[0] == "review"
+
+
+def test_misstatement_motive_from_the_incentive_statement():
+    link = {"strength": "hard", "person_hint": "Omar (p-53)", "document_ids": ["doc-inc"]}
+    a = _misstated(entry_actors=["p-53"], motive={"met": False}, links=[{**link, "link_type": "TARGET_MET_BY_LATER_CREDITED"}])
+    assert autorun._verdict(a)[0] == "suggested"
+    a = _misstated(entry_actors=["p-53"], links=[{**link, "link_type": "TARGET_MISSED_ANYWAY", "strength": "soft"}])
+    verdict, reason = autorun._verdict(a)
+    assert verdict == "review" and "missed" in reason

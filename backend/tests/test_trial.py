@@ -44,6 +44,9 @@ def test_no_defense_is_not_a_free_pass():
 def _stub_world(monkeypatch, judge, fail=False):
     monkeypatch.setattr(trial, "gather", lambda d, r, lead, a: {"GJ-1": {"documents": [{"document_id": "doc-a"}], "facts": []}})
     monkeypatch.setattr(trial, "candidates", lambda d, r, lead, a: [{"entry_number": "GJ-9"}])
+    monkeypatch.setattr(trial.records, "context", lambda *a, **k: {
+        "documents": [{"id": "rec:policy/REV.html", "kind": "policy", "text": "revenue on shipment"}],
+        "ids": {"rec:policy/REV.html"}})
     calls = []
 
     def ask(system, prompt, schema, model=None):
@@ -147,3 +150,36 @@ def test_cases_that_fail_the_verdict_are_not_tried(monkeypatch):
     a["benefit"] = {"met": False}
     out, _ = autorun._try(_Job(), None, {"lead_name": "L"}, a, 0)
     assert "trial" not in out
+
+
+def test_misstated_case_needs_a_motive_document_not_a_money_tie(monkeypatch):
+    calls = _stub_world(monkeypatch, _judge("contradicted", "contradicted"))
+    real = trial._ask
+    seen = {}
+
+    def ask(system, prompt, schema, model=None):
+        seen.setdefault(schema.__name__, prompt)
+        if schema.__name__ == "Prosecution":
+            return {"act": {"point": "booked the sale", "document_ids": ["doc-a"]},
+                    "money": {"point": "nobody pockets money", "document_ids": []},
+                    "motive": {"point": "bonus at target", "document_ids": ["rec:policy/REV.html"]},
+                    "intent": {"point": "credited in January", "document_ids": ["doc-a"]}}
+        return real(system, prompt, schema, model)
+    monkeypatch.setattr(trial, "_ask", ask)
+    a = {"responsible_name": "Omar", "scheme_kind": "books_misstated", "target_rules": ["R12c"]}
+    t = trial.run("practice", "r", {"lead_type": "person", "lead_id": "p-1"}, a)
+    assert [p["aspect"] for p in t["prosecution"][:3]] == ["act", "motive", "intent"]
+    assert t["conclusion"] == "suggested" and t["scheme_kind"] == "books_misstated"
+    assert "BOOKS MISSTATED" in seen["Defense"] and "rec:policy/REV.html" in seen["Judgement"]
+    assert calls is not None
+
+
+def test_misstated_case_without_motive_document_is_review(monkeypatch):
+    _stub_world(monkeypatch, _judge("contradicted", "contradicted"))
+    real = trial._ask
+    monkeypatch.setattr(trial, "_ask", lambda system, prompt, schema, model=None: (
+        {"act": {"point": "booked", "document_ids": ["doc-a"]}, "motive": {"point": "none shown", "document_ids": []},
+         "intent": {"point": "", "document_ids": []}} if schema.__name__ == "Prosecution" else real(system, prompt, schema, model)))
+    t = trial.run("practice", "r", {"lead_type": "person", "lead_id": "p-1"},
+                  {"responsible_name": "Omar", "scheme_kind": "books_misstated"})
+    assert t["conclusion"] == "review" and "motive" in t["reason"]
