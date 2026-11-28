@@ -20,8 +20,8 @@ def client(dataset: str | None = None) -> Client:
     kwargs = {
         "host": u.hostname or "localhost",
         "port": u.port or (8443 if u.scheme == "https" else 8123),
-        "username": u.username or "default",
-        "password": u.password or "",
+        "username": u.username or s.clickhouse_user,
+        "password": u.password or s.clickhouse_password,
         "secure": u.scheme == "https",
     }
     if dataset:

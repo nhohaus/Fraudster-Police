@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     dataset: str = "practice"
 
     clickhouse_url: str = "http://localhost:8123"
+    clickhouse_user: str = "default"
+    clickhouse_password: str = ""
     clickhouse_database: str = "fraudster"
 
     # Gemini runs on Vertex AI in the hackathon GCP project (no API key: uses gcloud ADC locally and the

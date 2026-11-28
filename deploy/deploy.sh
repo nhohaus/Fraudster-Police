@@ -10,7 +10,7 @@ DATASET="${DATASET:-practice}"
 PROJECT_NUMBER="$(gcloud projects describe "$GCP_PROJECT" --format='value(projectNumber)')"
 SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
 
-secrets="AUDIT_CLUE_TOKEN=fraudster-audit-token:latest,CLICKHOUSE_URL=fraudster-clickhouse-url:latest,APP_PASSWORD=fraudster-app-password:latest"
+secrets="AUDIT_CLUE_TOKEN=fraudster-audit-token:latest,CLICKHOUSE_URL=fraudster-clickhouse-url:latest,CLICKHOUSE_PASSWORD=fraudster-clickhouse-password:latest,APP_PASSWORD=fraudster-app-password:latest"
 for opt in "GEMINI_API_KEY=fraudster-gemini-key" "GRADIUM_API_KEY=fraudster-gradium-key"; do
   gcloud secrets describe "${opt##*=}" --project "$GCP_PROJECT" >/dev/null 2>&1 && secrets+=",${opt}:latest"
 done

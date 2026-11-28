@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-time Google Cloud setup for Fraudster Police on Cloud Run.
 # Usage: GCP_PROJECT=my-project [GCP_REGION=europe-west4] mise run gcp:setup
-# Reads secret values from .env (AUDIT_CLUE_TOKEN, CLICKHOUSE_URL, APP_PASSWORD, GRADIUM_API_KEY;
+# Reads secret values from .env (AUDIT_CLUE_TOKEN, CLICKHOUSE_URL, CLICKHOUSE_PASSWORD, APP_PASSWORD, GRADIUM_API_KEY;
 # GEMINI_API_KEY only if not using Vertex AI).
 set -euo pipefail
 : "${GCP_PROJECT:?set GCP_PROJECT}"
@@ -17,7 +17,7 @@ gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregi
 
 # Secrets from .env -> Secret Manager (new version on every run).
 set -a; source .env; set +a
-for pair in "fraudster-audit-token:AUDIT_CLUE_TOKEN" "fraudster-clickhouse-url:CLICKHOUSE_URL" \
+for pair in "fraudster-audit-token:AUDIT_CLUE_TOKEN" "fraudster-clickhouse-url:CLICKHOUSE_URL" "fraudster-clickhouse-password:CLICKHOUSE_PASSWORD" \
             "fraudster-app-password:APP_PASSWORD" "fraudster-gemini-key:GEMINI_API_KEY" \
             "fraudster-gradium-key:GRADIUM_API_KEY"; do
   name="${pair%%:*}"; var="${pair##*:}"; val="${!var:-}"
