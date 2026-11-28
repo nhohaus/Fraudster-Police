@@ -18,6 +18,11 @@ MIME = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/html", ".
 
 @lru_cache
 def gemini() -> genai.Client:
+    return new_client()
+
+
+def new_client() -> genai.Client:
+    """A client of its own (the cached one is shared by every thread; never close or replace it)."""
     s = settings()
     if s.gemini_use_vertex:
         return genai.Client(vertexai=True, project=s.gcp_project, location=s.gemini_location)

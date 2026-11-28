@@ -4,7 +4,8 @@ from fraudster import autorun
 def _lead(name, pid, conf, rec="accuse", money=True):
     a = {"responsible_name": name, "responsible_person_id": pid, "confidence": conf, "recommendation": rec,
          "knowledge": {"met": True}, "benefit": {"met": money}, "concealment": {"met": True},
-         "transaction_ids": [f"T-{name}-{conf}"], "document_ids": [f"d-{conf}"], "reasoning": "x" * 60}
+         "transaction_ids": [f"T-{name}-{conf}"], "document_ids": [f"d-{conf}"], "reasoning": "x" * 60,
+         "entry_actors": [pid]}
     return {"lead_type": "counterparty", "lead_id": f"L{conf}", "lead_name": f"Lead {conf}", "assessment": a}
 
 
@@ -24,13 +25,54 @@ def test_no_money_link_goes_to_review():
     assert verdict == "review" and "money" in reason
 
 
-def test_hard_bank_change_by_the_person_counts_as_money_link():
+def test_bank_change_is_an_act_not_a_money_link():
     a = _lead("Cal", "p-9", 0.95, money=False)["assessment"]
-    a["hard_links"] = [{"link_type": "BANK_DETAILS_CHANGED_BY", "strength": "hard",
-                        "person_hint": "Cal (p-9)", "detail": "supplier bank -> ACCT-1"}]
+    a["entry_actors"] = []
+    a["links"] = [{"link_type": "BANK_DETAILS_CHANGED_BY", "strength": "hard", "person_hint": "Cal (p-9)",
+                   "detail": "supplier bank -> ACCT-1", "document_ids": ["doc-change"]}]
+    assert autorun._verdict(a)[0] == "review"  # acted, but nothing ties the money to him
+    a["links"].append({"link_type": "HOLDER_IS_HOUSEHOLD", "strength": "hard", "person_hint": "Cal (p-9)",
+                       "detail": "ACCT-1 held by his partner", "document_ids": ["doc-holder"]})
     assert autorun._verdict(a)[0] == "suggested"
-    a["hard_links"][0]["person_hint"] = "Someone Else (p-1)"
-    assert autorun._verdict(a)[0] == "review"
+    a["links"][0]["person_hint"] = "Someone Else (p-1)"
+    assert autorun._verdict(a)[0] == "dismissed"  # only the payee's household: someone else acted
+
+
+def test_act_and_money_must_come_from_different_documents():
+    a = _lead("Cal", "p-9", 0.95, money=False)["assessment"]
+    a["entry_actors"] = []
+    a["links"] = [{"link_type": "PAYEE_IDENTITY_MISMATCH", "strength": "hard", "person_hint": "Cal (p-9)",
+                   "detail": "keyed payee address differs from registry", "document_ids": ["doc-setup", "doc-registry"]},
+                  {"link_type": "APPROVAL_SET_BY_OTHER", "strength": "hard", "person_hint": "Cal (p-9)",
+                   "detail": "approval recorded under the id of p-2", "document_ids": ["doc-setup"]}]
+    assert autorun._hard_money_link(a) is not None  # doc-registry is not one of the act's documents
+    a["links"][0]["document_ids"] = ["doc-setup"]
+    assert autorun._hard_money_link(a) is None
+
+
+def test_approver_alone_is_not_an_act_but_approval_under_another_id_is():
+    a = _lead("Kofi", "p-197", 0.9)["assessment"]
+    a["links"] = []  # assessed with document links: keying/approving alone is routine
+    assert autorun._verdict(a)[0] == "dismissed"
+    a["links"] = [{"link_type": "SELF_APPROVAL_RECORDED", "strength": "soft", "person_hint": "Kofi (p-197)",
+                   "detail": "", "document_ids": ["d"]}]
+    assert autorun._acted(a)[0]
+
+
+def test_change_history_actor_replaces_the_impersonated_approver(monkeypatch):
+    monkeypatch.setattr(autorun, "query_dicts", lambda d, sql, params=None: [
+        {"entry_number": "GJ-1", "preparer_id": "p-326", "approver_id": "p-197"}])
+    a = {"transaction_ids": ["GJ-1"], "links": [{"transaction_id": "GJ-1", "link_type": "APPROVAL_SET_BY_OTHER",
+         "person_hint": "Cy (p-326)", "detail": "GJ-1: approval recorded by Cy (p-326) under the id of p-197 on x"}]}
+    autorun._annotate("practice", [{"assessment": a}])
+    assert a["entry_actors"] == ["p-326"]
+
+
+def test_names_match_on_person_id_not_substring():
+    link = {"person_hint": "Ann B. Smith (p-10)"}
+    assert autorun._names(link, "p-10", "")
+    assert not autorun._names(link, "p-1", "Ann B. Smith")  # same name, different person
+    assert not autorun._names({"person_hint": "Ann B. Smithson"}, "", "Ann B. Smith")
 
 
 def test_money_received_without_acting_goes_to_review():
@@ -47,7 +89,7 @@ def test_parallelism_shrinks_as_people_are_found():
     assert autorun.workers_for(0) == 2
 
 
-def test_payee_who_did_not_act_goes_to_review_and_points_to_the_actor():
+def test_payee_who_did_not_act_is_dismissed_and_points_to_the_actor():
     a = _lead("Mei", "p-5", 0.85)["assessment"]
     a["entry_actors"] = []
     a["hard_links"] = [
@@ -55,7 +97,7 @@ def test_payee_who_did_not_act_goes_to_review_and_points_to_the_actor():
         {"link_type": "LEAVER_REACTIVATED_BY", "strength": "soft", "person_hint": "Pete (p-6)", "detail": "reactivated"},
     ]
     verdict, reason = autorun._verdict(a)
-    assert verdict == "review" and "payee" in reason and "Pete" in reason
+    assert verdict == "dismissed" and "payee" in reason and "Pete" in reason
 
 
 def test_person_who_keyed_the_entry_counts_as_acting():

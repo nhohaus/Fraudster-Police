@@ -147,3 +147,46 @@ def test_doc_text_strips_html(tmp_path):
     p = tmp_path / "x.html"
     p.write_text("<html><style>b{}</style><body><td>Account holder</td><td>A &amp; B</td></body></html>")
     assert doc_text(p) == "Account holder A & B"
+
+
+# ---------- links added for the pro/contra review (text from practice documents) ----------
+CYRUS_CH = ("Record,Change history about a ledger entry\r\nChanged at,Changed by,Record,Record type,Field,Old value,New value\r\n"
+            "2025-01-14 14:08,Cyrus C. Halworth (p-00326),GJ-2025-0000884,manual_journals,approval,pending,approved as p-00197\r\n")
+KOFI_CH = CYRUS_CH.replace("Cyrus C. Halworth (p-00326)", "Kofi D. Mercombe (p-00197)")
+CYRUS_PAYEE = ("Payee setup record Account ACCT-314404213645 Payee name as keyed Jorbrook Architects Address as keyed "
+               "9681 Rowan Avenue; Wexcombe Set up from payee setup form First paid on 2025-01-14 First payment "
+               "GJ-2025-0000884 Account entered on that payment by Cyrus C. Halworth (p-00326)")
+JORBROOK_REG = ("Company registry extract Entity Jorbrook Architects Legal form Limited liability company Registered address "
+                "214 Larch Street; Harlow Bay Members Name Holding Since Tara V. Hartwell 100 percent")
+CALLUM_HOLDER = ("Bank details on file Account ACCT-785719231206 Account holder Maria A. Weswell Holder address "
+                 "7454 Quarry Lane; Eastmere Bank Dunmore Credit Bank")
+VEXFORD_VM = ("Record,Supplier master data\r\n\r\nSupplier ID,Name,Remittance account,Category,Registry no,Registered address\r\n"
+              "supplier-00023,Vexford Security LLC,ACCT-812073782727,services,REG-1,1 Main Street; Harlow Bay\r\n")
+
+
+def _kinds(tx, docs, staff=None):
+    return {(x["link_type"], x["person_hint"]) for x in links(tx, [(d, fn, parse(fn, t)) for d, fn, t in docs], staff or {})}
+
+
+def test_approval_recorded_under_another_id_names_the_changer():
+    got = _kinds("GJ-2025-0000884", [("d1", "entry_change_history-884.csv", CYRUS_CH)])
+    assert ("APPROVAL_SET_BY_OTHER", "Cyrus C. Halworth (p-00326)") in got
+    got = _kinds("GJ-2025-0000884", [("d1", "entry_change_history-884.csv", KOFI_CH)])
+    assert ("SELF_APPROVAL_RECORDED", "Kofi D. Mercombe (p-00197)") in got
+    assert not any(k == "APPROVAL_SET_BY_OTHER" for k, _ in got)
+
+
+def test_payee_keyed_with_an_address_the_registry_does_not_show():
+    docs = [("d1", "payee_setup-ACCT-314404213645.html", CYRUS_PAYEE), ("d2", "registry_extract-REG-16268160.html", JORBROOK_REG)]
+    assert ("PAYEE_IDENTITY_MISMATCH", "Cyrus C. Halworth (p-00326)") in _kinds("GJ-2025-0000884", docs)
+    same = JORBROOK_REG.replace("214 Larch Street; Harlow Bay", "9681 Rowan Avenue; Wexcombe")
+    assert not any(k == "PAYEE_IDENTITY_MISMATCH" for k, _ in _kinds("GJ-2025-0000884", [docs[0], ("d2", docs[1][1], same)]))
+
+
+def test_bank_change_to_an_unrelated_holder_is_a_diversion():
+    docs = [("d1", "vendor_change_history-supplier-00023.csv", CALLUM_CH), ("d2", "account_holder-ACCT-785719231206.html", CALLUM_HOLDER),
+            ("d3", "vendor_master-supplier-00023.csv", VEXFORD_VM)]
+    assert ("DIVERTED_TO_OTHER_HOLDER", "Callum E. Northwood (p-00019)") in _kinds("GJ-2025-0033888", docs, STAFF)
+    own = CALLUM_HOLDER.replace("Maria A. Weswell", "Vexford Security LLC")  # changed to the supplier's own account
+    docs[1] = ("d2", docs[1][1], own)
+    assert not any(k == "DIVERTED_TO_OTHER_HOLDER" for k, _ in _kinds("GJ-2025-0033888", docs, STAFF))

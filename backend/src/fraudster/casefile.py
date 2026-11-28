@@ -102,6 +102,7 @@ def case(dataset: str, run_id: str, case_id: str) -> dict:
         "checks": {"knowledge": crit("knowledge"), "money_link": crit("benefit"), "concealment": crit("concealment")},
         "money_link_from_document": a.get("money_link_from_document", ""),
         "bystanders": a.get("bystanders", []),
+        "trial": a.get("trial"),
         "trail": trail,
         "draft": {"person_id": c["person_id"], "reasoning": a.get("reasoning", ""), "transaction_ids": a.get("transaction_ids", []),
                   "document_ids": a.get("document_ids", [])},
