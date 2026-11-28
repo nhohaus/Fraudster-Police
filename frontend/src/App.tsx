@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
 import { get } from './api'
-import Guide from './Guide'
 import Investigate from './Leads'
 import Ledger from './Ledger'
+import Report from './Report'
 import Runs from './Runs'
 import { type Run, saveRun, savedRun } from './runStore'
 
 type Usage = { remote: { metered_units: number }; local_units: number; budget: number }
-type View = 'investigate' | 'guide' | 'ledger' | 'runs'
+type View = 'report' | 'investigate' | 'ledger' | 'runs'
 
 export default function App() {
-  const [view, setView] = useState<View>('investigate')
+  const [view, setView] = useState<View>('report')
   const [usage, setUsage] = useState<Usage | null>(null)
   const [runs, setRuns] = useState<Run[]>([])
   const [runId, setRunId] = useState(savedRun())
@@ -33,8 +33,8 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><span className="logo">FP</span>Fraudster Police <small>Audit Clue</small></div>
         <nav className="nav">
-          <button className={view === 'investigate' ? 'on' : ''} onClick={() => setView('investigate')}>Investigate</button>
-          <button className={view === 'guide' ? 'on' : ''} onClick={() => setView('guide')}>AI guide</button>
+          <button className={view === 'report' ? 'on' : ''} onClick={() => setView('report')}>Investigation</button>
+          <button className={view === 'investigate' ? 'on' : ''} onClick={() => setView('investigate')}>Leads</button>
           <button className={view === 'ledger' ? 'on' : ''} onClick={() => setView('ledger')}>Ledger</button>
           <button className={view === 'runs' ? 'on' : ''} onClick={() => setView('runs')}>Runs</button>
         </nav>
@@ -50,7 +50,7 @@ export default function App() {
         </div>
       </header>
       {view === 'investigate' && <Investigate key={runId} runId={runId} onSpent={refresh} />}
-      {view === 'guide' && <Guide run={run} onSpent={refresh} />}
+      {view === 'report' && <Report run={run} onSpent={refresh} />}
       {view === 'ledger' && <Ledger runId={runId} onSpent={refresh} />}
       {view === 'runs' && <Runs runs={runs} current={runId} onSwitch={switchRun} onChanged={refresh} />}
     </>

@@ -21,6 +21,6 @@ gcloud run deploy fraudster-police \
   --set-secrets "$secrets" \
   --set-env-vars "DATASET=${DATASET},DATA_DIR_OVERRIDE=/tmp/data,CACHE_DIR_OVERRIDE=/tmp/cache,PBC_CACHE_CLICKHOUSE=true,GOOGLE_CLOUD_PROJECT=${GCP_PROJECT},GCP_PROJECT=${GCP_PROJECT},COMMIT_SHA=$(git rev-parse --short=12 HEAD)" \
   --allow-unauthenticated \
-  --min-instances 1 --max-instances 2 --cpu 1 --memory 1Gi --timeout 900
+  --min-instances 1 --max-instances 2 --cpu 1 --memory 1Gi --timeout 900 --no-cpu-throttling
 
 gcloud run services describe fraudster-police --project "$GCP_PROJECT" --region "$REGION" --format 'value(status.url)'

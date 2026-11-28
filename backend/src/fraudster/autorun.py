@@ -1,0 +1,266 @@
+"""Full automated investigation for one run: plan -> gather evidence -> assess -> conclude. Never accuses.
+
+    start(dataset, run_id, budget=40)   # returns a job id at once; the work runs in a background thread
+
+Phases (progress is written to `run_jobs`, results to `run_cases`, so any instance and the UI can follow):
+  1. plan     - choose hypotheses: top person and counterparty leads with their best entries to request
+  2. gather   - in parallel (4 leads at a time): request the first entry (team cache first: free in real units),
+                Gemini extracts facts from its documents
+  3. assess   - Gemini assesses each lead on its documents; if it needs more and the lead's budget allows
+                (max PER_LEAD units), request one more entry and assess again
+  4. conclude - merge by responsible person; sort into suggested accusations / needs review / dismissed
+
+A suggestion needs: a named employee, >= 2 of knowledge/benefit/concealment met, a money link (benefit), and
+confidence >= 0.6. Anything short of that goes to "needs review" with the reason. People send accusations.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import traceback
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import UTC, datetime
+
+from . import evidence, investigator, runs
+from .db import client, query_dicts
+from .pbc_client import PbcClient
+
+DDL = [
+    """CREATE TABLE IF NOT EXISTS run_jobs (
+        run_id String, job_id String, status LowCardinality(String), phase String, params String, progress String,
+        started_at DateTime64(3), updated_at DateTime64(3), error String
+    ) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (run_id, job_id)""",
+    """CREATE TABLE IF NOT EXISTS run_cases (
+        run_id String, job_id String, case_id String, lead_type String, lead_id String, lead_name String,
+        verdict LowCardinality(String), person_id String, person_name String, confidence Float64,
+        reason String, assessment String, entries Array(String), updated_at DateTime64(3)
+    ) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (run_id, case_id)""",
+]
+
+PER_LEAD = 2
+WORKERS = 4
+MIN_CONFIDENCE = 0.6
+
+
+def _now() -> datetime:
+    return datetime.fromtimestamp(time.time(), UTC)
+
+
+def ensure(dataset: str) -> None:
+    investigator.ensure(dataset)
+    for ddl in DDL:
+        client(dataset).command(ddl)
+
+
+class Job:
+    """Thread-safe bookkeeping for one investigation: budget, progress, events."""
+
+    def __init__(self, dataset: str, run_id: str, params: dict):
+        self.dataset, self.run_id, self.params = dataset, run_id, params
+        self.job_id = uuid.uuid4().hex[:10]
+        self.lock = threading.Lock()
+        self.started = _now()
+        used = int(runs.get(dataset, run_id)["run_units"])
+        self.budget_left = max(0, int(params["budget"]) - used)
+        self.progress = {"leads_total": 0, "leads_done": 0, "units_used": 0, "real_units": 0, "documents": 0,
+                         "suggested": 0, "review": 0, "dismissed": 0, "events": []}
+        self.save("running", "plan")
+
+    def event(self, text: str) -> None:
+        with self.lock:
+            self.progress["events"] = ([*self.progress["events"], {"at": _now().strftime("%H:%M:%S"), "text": text}])[-80:]
+
+    def reserve(self, n: int = 1) -> bool:
+        with self.lock:
+            if self.budget_left >= n:
+                self.budget_left -= n
+                return True
+            return False
+
+    def bump(self, **kw: int) -> None:
+        with self.lock:
+            for k, v in kw.items():
+                self.progress[k] = self.progress.get(k, 0) + v
+
+    def save(self, status: str, phase: str, error: str = "") -> None:
+        with self.lock:
+            progress = json.dumps(self.progress)
+        client(self.dataset).insert("run_jobs", [[self.run_id, self.job_id, status, phase, json.dumps(self.params), progress,
+                                                  self.started, _now(), error]],
+                                    column_names=["run_id", "job_id", "status", "phase", "params", "progress",
+                                                  "started_at", "updated_at", "error"])
+
+
+# ---------- phases ----------
+def _plan(job: Job) -> list[dict]:
+    """Hypotheses: interleave the strongest counterparty and person leads (billing schemes hide behind suppliers;
+    processors are skipped as leads because they collect signals by volume)."""
+    n = int(job.params["max_leads"])
+    people = query_dicts(job.dataset, """
+        SELECT 'person' AS lead_type, person_id AS lead_id, name AS lead_name, score FROM person_scores
+        WHERE NOT is_processor ORDER BY score DESC LIMIT {n:UInt32}""", {"n": n})
+    cps = query_dicts(job.dataset, """
+        SELECT 'counterparty' AS lead_type, counterparty AS lead_id, counterparty AS lead_name, score FROM counterparty_scores
+        ORDER BY score DESC LIMIT {n:UInt32}""", {"n": n})
+    picks = query_dicts(job.dataset, "SELECT lead_type, lead_id, entry_number FROM pbc_candidates ORDER BY lead_type, lead_id, pick")
+    by_lead: dict[tuple, list[str]] = {}
+    for p in picks:
+        by_lead.setdefault((p["lead_type"], p["lead_id"]), []).append(p["entry_number"])
+    leads, seen_entries = [], set()
+    for pair in zip(cps, people, strict=False):
+        for lead in pair:
+            entries = [e for e in by_lead.get((lead["lead_type"], lead["lead_id"]), []) if e not in seen_entries]
+            if entries:
+                lead["entries"] = entries
+                seen_entries.add(entries[0])  # don't test the same entry twice under two leads
+                leads.append(lead)
+    return leads[:n]
+
+
+def _request(job: Job, client_: PbcClient, tx: str) -> bool:
+    """Request one entry for this run if the budget allows. True if its documents are now held."""
+    if tx in runs.requested(job.dataset, job.run_id):
+        return True
+    if not job.reserve():
+        return False
+    was_cached = client_.cached(tx) is not None
+    res = client_.fetch([tx])
+    runs.record(job.dataset, job.run_id, res)
+    ok = bool(res) and res[0].status == "ready"
+    job.bump(units_used=1, real_units=0 if was_cached else int(ok), documents=len(res[0].documents) if ok else 0)
+    return ok
+
+
+def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
+    name = lead["lead_name"]
+    spent, entries, assessment = 0, list(lead["entries"]), None
+    for _ in range(PER_LEAD):
+        tx = next((e for e in entries if e not in runs.requested(job.dataset, job.run_id)), None)
+        if tx is None:
+            break
+        if not _request(job, client_, tx):
+            job.event(f"{name}: budget used up before {tx}")
+            break
+        spent += 1
+        evidence.extract(job.dataset, tx)
+        assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name)
+        job.event(f"{name}: {tx} -> {assessment.get('summary', '')}")
+        if assessment.get("recommendation") != "request_more":
+            break
+        entries += [e for e in assessment.get("next_entries", []) if e not in entries]
+    if assessment is None:  # nothing requested (budget) but maybe documents already held
+        assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name)
+    return {**lead, "assessment": assessment, "spent": spent}
+
+
+def _verdict(a: dict) -> tuple[str, str]:
+    met = [k for k in ("knowledge", "benefit", "concealment") if (a.get(k) or {}).get("met")]
+    if a.get("recommendation") == "drop" or not a.get("responsible_name"):
+        return "dismissed", a.get("reasoning", "")[:300] or "no responsible person found"
+    if not a.get("responsible_person_id"):
+        return "review", "the person named is not in the staff directory"
+    if a.get("recommendation") == "accuse" and len(met) >= 2 and "benefit" in met and a.get("confidence", 0) >= MIN_CONFIDENCE:
+        return "suggested", f"{len(met)} of 3 checks met incl. a money link; confidence {a.get('confidence', 0):.0%}"
+    if "benefit" not in met:
+        return "review", "no document ties the money to this person (control breach only: decoy risk)"
+    if len(met) < 2:
+        return "review", f"only {len(met)} of 3 checks met"
+    return "review", f"confidence {a.get('confidence', 0):.0%} or the AI asked for more evidence"
+
+
+def _conclude(job: Job, results: list[dict]) -> None:
+    rank = {"suggested": 0, "review": 1, "dismissed": 2}
+    best: dict[str, tuple] = {}  # one case per responsible person; leads without a person stay separate
+    for r in results:
+        a = r["assessment"]
+        verdict, reason = _verdict(a)
+        key = a.get("responsible_person_id") or f"{r['lead_type']}:{r['lead_id']}"
+        cand = (rank[verdict], -float(a.get("confidence") or 0), verdict, reason, r)
+        if key in best:  # same person reached through two leads: keep the stronger case, pool the evidence
+            keep, other = (cand, best[key]) if cand < best[key] else (best[key], cand)
+            ka, oa = keep[4]["assessment"], other[4]["assessment"]
+            ka["transaction_ids"] = list(dict.fromkeys([*ka.get("transaction_ids", []), *oa.get("transaction_ids", [])]))[:100]
+            ka["document_ids"] = list(dict.fromkeys([*ka.get("document_ids", []), *oa.get("document_ids", [])]))[:20]
+            ka.setdefault("also_via", []).append(other[4]["lead_name"])
+            cand = keep
+        best[key] = cand
+    rows = []
+    for key, (_, _, verdict, reason, r) in best.items():
+        a = r["assessment"]
+        job.bump(**{verdict: 1})
+        rows.append([job.run_id, job.job_id, key, r["lead_type"], r["lead_id"], r["lead_name"], verdict,
+                     a.get("responsible_person_id", ""), a.get("responsible_name", ""), float(a.get("confidence") or 0),
+                     reason, json.dumps(a, default=str), a.get("transaction_ids", []), _now()])
+    if rows:
+        client(job.dataset).insert("run_cases", rows, column_names=[
+            "run_id", "job_id", "case_id", "lead_type", "lead_id", "lead_name", "verdict", "person_id", "person_name",
+            "confidence", "reason", "assessment", "entries", "updated_at"])
+
+
+def _run(job: Job) -> None:
+    try:
+        leads = _plan(job)
+        job.progress["leads_total"] = len(leads)
+        job.event(f"Planned {len(leads)} hypotheses; budget {job.budget_left} units")
+        job.save("running", "investigating")
+        shared = PbcClient(job.dataset)  # one client: one rate limiter for all workers
+        results = []
+        with ThreadPoolExecutor(WORKERS) as pool:
+            futures = {pool.submit(_work_lead, job, shared, lead): lead for lead in leads}
+            for f in as_completed(futures):
+                lead = futures[f]
+                try:
+                    results.append(f.result())
+                except Exception as e:  # noqa: BLE001 - one bad lead must not stop the investigation
+                    job.event(f"{lead['lead_name']}: failed ({e})")
+                job.bump(leads_done=1)
+                job.save("running", "investigating")
+        job.save("running", "concluding")
+        _conclude(job, results)
+        job.event("Done. Review the suggested accusations.")
+        job.save("done", "done")
+    except Exception as e:  # noqa: BLE001
+        job.event(f"Stopped: {e}")
+        job.save("failed", "failed", traceback.format_exc()[-2000:])
+
+
+def start(dataset: str, run_id: str, budget: int = 40, max_leads: int = 24) -> dict:
+    ensure(dataset)
+    running = query_dicts(dataset, """SELECT job_id FROM run_jobs FINAL WHERE run_id = {r:String} AND status = 'running'
+                                      AND updated_at > now() - INTERVAL 10 MINUTE""", {"r": run_id})
+    if running:
+        return status(dataset, run_id)
+    job = Job(dataset, run_id, {"budget": budget, "max_leads": max_leads, "per_lead": PER_LEAD, "workers": WORKERS})
+    threading.Thread(target=_run, args=(job,), daemon=True, name=f"autorun-{job.job_id}").start()
+    return status(dataset, run_id)
+
+
+def status(dataset: str, run_id: str) -> dict:
+    ensure(dataset)
+    rows = query_dicts(dataset, """SELECT job_id, status, phase, params, progress, started_at, updated_at, error
+                                   FROM run_jobs FINAL WHERE run_id = {r:String} ORDER BY started_at DESC LIMIT 1""", {"r": run_id})
+    if not rows:
+        return {"status": "none"}
+    j = rows[0]
+    j["params"], j["progress"] = json.loads(j["params"]), json.loads(j["progress"])
+    if j["status"] == "running" and (_now() - j["updated_at"].replace(tzinfo=UTC)).total_seconds() > 600:
+        j["status"] = "stalled"  # the instance running it was restarted
+    return j
+
+
+def cases(dataset: str, run_id: str) -> list[dict]:
+    ensure(dataset)
+    job = status(dataset, run_id)
+    rows = query_dicts(dataset, """SELECT case_id, lead_type, lead_id, lead_name, verdict, person_id, person_name, confidence,
+                                          reason, assessment, entries
+                                   FROM run_cases FINAL WHERE run_id = {r:String} AND job_id = {j:String}
+                                   ORDER BY verdict = 'suggested' DESC, verdict = 'review' DESC, confidence DESC""",
+                       {"r": run_id, "j": job.get("job_id", "")})
+    titles = {p["person_id"]: p["title"] for p in query_dicts(dataset, "SELECT person_id, title FROM people")}
+    for r in rows:
+        r["assessment"] = json.loads(r["assessment"])
+        r["title"] = titles.get(r["person_id"], "")
+    return rows

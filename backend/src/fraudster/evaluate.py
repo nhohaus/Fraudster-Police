@@ -43,8 +43,37 @@ def scorecard(dataset: str) -> dict:
     }
 
 
+def run_scorecard(dataset: str, run_id: str) -> dict:
+    """Score a finished automated run's suggestions against what we know (after the fact, never during a run)."""
+    known = json.loads((REPO_ROOT / "eval" / f"{dataset}_known.json").read_text())
+    culprits = {k["person_id"]: k["name"] for k in known["culprits"]}
+    innocents = {k["person_id"]: k["name"] for k in known["not_culprits"]}
+    cases = query_dicts(dataset, """SELECT verdict, person_id, person_name, confidence FROM run_cases FINAL
+        WHERE run_id = {r:String} AND job_id = (SELECT argMax(job_id, started_at) FROM run_jobs FINAL WHERE run_id = {r:String})""",
+                        {"r": run_id})
+    units = query_dicts(dataset, "SELECT uniqExact(transaction_id) AS n FROM run_requests WHERE run_id = {r:String}", {"r": run_id})[0]["n"]
+    by = {"suggested": [], "review": [], "dismissed": []}
+    for c in cases:
+        tag = "CULPRIT" if c["person_id"] in culprits else "decoy" if c["person_id"] in innocents else "unknown"
+        by[c["verdict"]].append(f"{c['person_name'] or '-'} [{tag}] {c['confidence']:.0%}")
+    found = {c["person_id"] for c in cases if c["verdict"] == "suggested"} & set(culprits)
+    flagged = {c["person_id"] for c in cases if c["verdict"] != "dismissed"} & set(culprits)
+    return {"units": units, "known_culprits_suggested": len(found), "known_culprits_flagged": len(flagged),
+            "decoys_suggested": len({c["person_id"] for c in cases if c["verdict"] == "suggested"} & set(innocents)),
+            "missed": [n for p, n in culprits.items() if p not in flagged], **by}
+
+
 def main() -> None:
-    d = sys.argv[1] if len(sys.argv) > 1 else settings().dataset
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    d = args[0] if args else settings().dataset
+    if "--run" in sys.argv:
+        rid = sys.argv[sys.argv.index("--run") + 1]
+        r = run_scorecard(d, rid)
+        print(f"run {rid}: {r['units']} units | known culprits suggested {r['known_culprits_suggested']}, "
+              f"flagged {r['known_culprits_flagged']} | decoys suggested {r['decoys_suggested']} | missed {r['missed']}")
+        for k in ("suggested", "review", "dismissed"):
+            print(f"  {k}: {r[k]}")
+        return
     s = scorecard(d)
     print(f"known culprits reachable in top 10: {s['culprits_reachable_top10']}, top 25: {s['culprits_reachable_top25']}"
           f" | known innocents in top 10: {s['innocents_in_top10']}")

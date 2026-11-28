@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from . import accusations, evidence, investigator
+from . import accusations, autorun, evidence, investigator
 from .config import settings
 
 router = APIRouter(prefix="/api")
@@ -101,3 +101,21 @@ def accuse(run_id: str, body: AccuseBody, dataset: str | None = None):
 @router.post("/accusations/sync")
 def accusations_sync(dataset: str | None = None):
     return {"added": accusations.sync(_ds(dataset))}
+
+
+# ---------- full automated investigation ----------
+class InvestigateBody(BaseModel):
+    budget: int = Field(40, ge=1, le=400)
+    max_leads: int = Field(24, ge=1, le=60)
+
+
+@router.post("/runs/{run_id}/investigate")
+def investigate(run_id: str, body: InvestigateBody, dataset: str | None = None):
+    """Start the whole investigation in the background. It requests documents within the budget but never accuses."""
+    return autorun.start(_ds(dataset), run_id, body.budget, body.max_leads)
+
+
+@router.get("/runs/{run_id}/investigation")
+def investigation(run_id: str, dataset: str | None = None):
+    d = _ds(dataset)
+    return {"job": autorun.status(d, run_id), "cases": autorun.cases(d, run_id)}
