@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { type Assessment } from './AccuseDialog'
 import CaseView from './CaseView'
 import { get, post } from './api'
+import { gate, nextStep } from './caseInsights'
+import { GatePills } from './CaseSections'
 import type { Run } from './runStore'
 
 type Job = {
@@ -28,13 +30,19 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
   const [targetEdited, setTargetEdited] = useState(false)
   const [newOnly, setNewOnly] = useState(true)
   const [team, setTeam] = useState<Team | null>(null)
-  const [openCase, setOpenCase] = useState<string | null>(null)
+  const [openCase, setOpenCaseState] = useState<string | null>(() => new URLSearchParams(location.hash.slice(1)).get('case'))
+  const setOpenCase = useCallback((id: string | null) => {  // keep the open case in the URL so it can be shared or reloaded
+    setOpenCaseState(id)
+    history.replaceState(null, '', id ? `#case=${encodeURIComponent(id)}` : location.pathname + location.search)
+  }, [])
   const [showDismissed, setShowDismissed] = useState(false)
+  const [warnings, setWarnings] = useState<Record<string, string[]>>({})
   const [err, setErr] = useState('')
 
   const load = useCallback(() => get<{ job: Job; cases: Case[]; team: Team }>(`/api/runs/${runId}/investigation`)
     .then(r => { setJob(r.job); setCases(r.cases); setTeam(r.team) }).catch(e => setErr(String(e))), [runId])
   useEffect(() => { setJob({ status: 'none' }); setCases([]); load() }, [load])
+  useEffect(() => { if (showDismissed) get<Record<string, string[]>>(`/api/runs/${runId}/warnings`).then(setWarnings).catch(() => setWarnings({})) }, [showDismissed, runId])
   useEffect(() => {  // follow a running investigation
     if (job.status !== 'running') return
     const t = setInterval(() => { load(); onSpent() }, 3000)
@@ -55,12 +63,18 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
     try { setJob((await post<Job>(`/api/runs/${runId}/investigate`, { target, new_only: newOnly }))) } catch (e) { setErr(String(e)) }
   }
 
+  if (openCase && !run) return <div className="ledger"><p className="muted">Opening the case…</p></div>
   if (openCase) return <CaseView runId={runId} caseId={openCase} onBack={() => { setOpenCase(null); load() }} onSpent={onSpent} />
 
   const p = job.progress
   const suggested = cases.filter(c => c.verdict === 'suggested')
   const review = cases.filter(c => c.verdict === 'review')
   const dismissed = cases.filter(c => c.verdict === 'dismissed')
+  const open = (v: Case['verdict']) => cases.filter(c => c.verdict === v && c.accused == null)
+  const toAccuse = open('suggested'), toJudge = open('review')
+  const accused = cases.filter(c => c.verdict !== 'dismissed' && c.accused != null)
+    .sort((a, b) => Number(b.accused === 1) - Number(a.accused === 1) || b.confidence - a.confidence)
+  const correct = accused.filter(c => c.accused === 1), wrong = accused.filter(c => c.accused === 0), pending = accused.filter(c => c.accused !== 1 && c.accused !== 0)
   const running = job.status === 'running'
 
   return (
@@ -128,22 +142,38 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
         </div>
       )}
 
-      {suggested.length > 0 && <Section title={running ? 'Suggested accusations · found so far' : 'Suggested accusations'} hint={running ? 'the run is still checking other leads; new findings appear here' : 'they acted and the money is tied to them, both shown by documents'}>
-        {suggested.map(c => <CaseCard key={c.case_id} c={c} onOpen={() => setOpenCase(c.case_id)} />)}
+      {(accused.length > 0 || toAccuse.length > 0) && (
+        <div className="scoreboard">
+          <Score cls="ok" n={correct.length} label="accused · confirmed correct" names={correct} onOpen={setOpenCase} />
+          <Score cls="bad" n={wrong.length} label="accused · wrong" names={wrong} onOpen={setOpenCase} />
+          {pending.length > 0 && <Score cls="" n={pending.length} label="accused · result pending" names={pending} onOpen={setOpenCase} />}
+          <Score cls="todo" n={toAccuse.length} label="suggested · not yet accused" names={toAccuse} onOpen={setOpenCase} />
+          {team && <div className="sb team"><b>{team.confirmed}<small> / {team.people_to_find}</small></b><span>people the team has found so far (all runs)</span></div>}
+        </div>
+      )}
+
+      {toAccuse.length > 0 && <Section title={running ? 'Ready to accuse · found so far' : 'Ready to accuse'} hint={running ? 'the run is still checking other leads; new findings appear here' : 'they acted and the money is tied to them, both shown by documents. Open one to review and send.'}>
+        {toAccuse.map(c => <CaseCard key={c.case_id} c={c} onOpen={() => setOpenCase(c.case_id)} />)}
       </Section>}
 
-      {review.length > 0 && <Section title="Needs your judgement" hint="something is off, but the evidence is not enough to accuse yet">
-        {review.map(c => <CaseCard key={c.case_id} c={c} onOpen={() => setOpenCase(c.case_id)} />)}
+      {toJudge.length > 0 && <Section title="Needs your judgement" hint="something is off, but the evidence is not enough to accuse yet: each says why and what to check">
+        {toJudge.map(c => <CaseCard key={c.case_id} c={c} onOpen={() => setOpenCase(c.case_id)} />)}
+      </Section>}
+
+      {accused.length > 0 && <Section title="Already accused" hint="the result the organisers returned for each accusation">
+        {accused.map(c => <CaseCard key={c.case_id} c={c} onOpen={() => setOpenCase(c.case_id)} />)}
       </Section>}
 
       {dismissed.length > 0 && (
         <div className="card">
           <button className="linkish card-head" style={{ width: '100%' }} onClick={() => setShowDismissed(s => !s)}>
-            <h2>{showDismissed ? '▾' : '▸'} Dismissed leads ({dismissed.length})</h2><p>the documents explain them</p>
+            <h2>{showDismissed ? '▾' : '▸'} Dismissed leads ({dismissed.length})</h2><p>the documents explain them{showDismissed && Object.keys(warnings).length ? ` · ${dismissed.filter(c => warnings[c.case_id]).length} with a soft warning, listed first` : ''}</p>
           </button>
           {showDismissed && <div className="rowlist" style={{ padding: '0 16px 12px' }}>
-            {dismissed.map(c => <button key={c.case_id} className="row" onClick={() => setOpenCase(c.case_id)}>
-              <span><b>{c.lead_name}</b><div className="meta">{c.lead_type === 'person' ? 'person' : 'supplier / payee'}</div></span><span className="meta">{c.reason}</span><span className="muted">›</span>
+            {[...dismissed].sort((a, b) => Number(!!warnings[b.case_id]) - Number(!!warnings[a.case_id])).map(c => <button key={c.case_id} className={`row ${warnings[c.case_id] ? 'warned' : ''}`} onClick={() => setOpenCase(c.case_id)}>
+              <span><b>{c.lead_name}</b><div className="meta">{c.lead_type === 'person' ? 'person' : 'supplier / payee'}</div>
+                {warnings[c.case_id]?.map((w, i) => <span key={i} className="warnbadge" title="a soft warning in the paperwork: worth a second look">⚠ {w}</span>)}</span>
+              <span className="meta">{c.reason}</span><span className="muted">›</span>
             </button>)}
           </div>}
         </div>
@@ -159,23 +189,34 @@ function Section({ title, hint, children }: { title: string; hint: string; child
 
 function CaseCard({ c, onOpen }: { c: Case; onOpen: () => void }) {
   const a = c.assessment
-  const checks: [string, boolean | undefined][] = [['Acted', a.knowledge?.met], ['Money tied to them', a.benefit?.met || !!(a as Assessment & { money_link_from_document?: string }).money_link_from_document], ['Hid it', a.concealment?.met]]
   const headline = a.headline || a.reasoning
   return (
-    <button className={`card casecard ${c.verdict}`} onClick={onOpen}>
+    <button className={`card casecard ${c.accused === 1 ? 'right' : c.accused === 0 ? 'wrong' : c.verdict}`} onClick={onOpen}>
       <div className="cc-top">
         <div>
-          <div className="cc-name">{c.person_name || c.lead_name} {c.accused != null && <span className={`tag ${c.accused === 1 ? 'ok' : ''}`}>{c.accused === 1 ? 'accused · correct' : c.accused === 0 ? 'accused · wrong' : 'accused'}</span>}</div>
+          <div className="cc-name">{c.person_name || c.lead_name} {c.accused != null && <span className={`tag ${c.accused === 1 ? 'ok' : c.accused === 0 ? 'bad' : ''}`}>{c.accused === 1 ? 'accused · confirmed correct' : c.accused === 0 ? 'accused · wrong' : 'accused · result pending'}</span>}</div>
           <div className="muted cc-sub">{c.title}{c.title && ' · '}via {c.lead_type === 'person' ? 'person' : 'supplier/payee'} lead {c.lead_name}</div>
         </div>
-        <div className="conf"><div className="conf-bar"><i style={{ width: `${Math.round(c.confidence * 100)}%` }} /></div><span>{Math.round(c.confidence * 100)}% confident</span></div>
+        <span className={`sev ${c.verdict === 'suggested' ? 'high' : 'med'}`}>{c.verdict === 'suggested' ? 'passes the gate' : 'fails the gate'}</span>
       </div>
       <p className="cc-headline clamp">{headline}</p>
-      {c.verdict === 'review' && <p className="cc-reason"><b>Why not yet:</b> {c.reason}</p>}
+      {c.verdict === 'review' && c.accused == null && (() => {
+        const n = nextStep(c.reason, c.assessment as unknown as Record<string, unknown>)
+        return <div className="cc-next"><p><b>Why not yet:</b> {c.reason}</p><p><b>Check next:</b> {n.check}{n.entries.length ? ` Suggested entries: ${n.entries.join(', ')}.` : ''}</p></div>
+      })()}
       <div className="cc-actions">
-        <div className="pills">{checks.map(([k, v]) => <span key={k} className={`pill ${v ? 'yes' : 'no'}`}>{v ? '✓' : '✕'} {k}</span>)}</div>
+        <GatePills g={gate(a as Parameters<typeof gate>[0], c.verdict)} />
         <span className="spacer" /><span className="open-case">Open case →</span>
       </div>
     </button>
+  )
+}
+
+function Score({ cls, n, label, names, onOpen }: { cls: string; n: number; label: string; names: Case[]; onOpen: (id: string) => void }) {
+  return (
+    <div className={`sb ${cls}`}>
+      <b>{n}</b><span>{label}</span>
+      {names.length > 0 && <div className="sb-names">{names.map(c => <button key={c.case_id} className="linkish" onClick={() => onOpen(c.case_id)}>{c.person_name || c.lead_name}</button>)}</div>}
+    </div>
   )
 }
