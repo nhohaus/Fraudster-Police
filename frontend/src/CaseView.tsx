@@ -3,7 +3,7 @@ import AccuseDialog, { type Assessment } from './AccuseDialog'
 import { get } from './api'
 import EntryDrawer from './EntryPanel'
 import { money, sourceLabel } from './format'
-import { type Check, type Doc, type Step, approvalSetByOther, docIndex, gate, moneyFlow, mockTrial, nextStep, normalizeTrial, roles, story, strength } from './caseInsights'
+import { type Check, type Doc, type Step, approvalSetByOther, isBooks, isRecord, recordUrl, docsFor, docIndex, gate, moneyFlow, mockTrial, nextStep, normalizeTrial, roles, story, strength } from './caseInsights'
 import { Claim, ForAndAgainst, GatePills, NextCheck, Roles, StoryAndMoney, StrengthBar, kindIcon, pretty } from './CaseSections'
 import CasePeople, { usePeople } from './CasePeople'
 import CaseMap from './CaseMap'
@@ -16,6 +16,9 @@ export type CaseFile = {
   lead: { type: string; id: string; name: string; also_via: string[]; why_flagged: { rule: string; title: string; weight: number; innocent: string; hits: number }[] }
   checks: { knowledge: Check; money_link: Check; concealment: Check }
   money_link_from_document: string
+  scheme_kind?: 'money_taken' | 'books_misstated' | 'none'
+  motive?: { met: boolean; evidence: string; document_ids?: string[] }
+  co_responsible?: string[]
   bystanders: { name: string; why_not: string }[]
   trail: Step[]
   draft: { person_id: string; reasoning: string; transaction_ids: string[]; document_ids: string[] }
@@ -34,14 +37,15 @@ const linkLabel: Record<string, string> = {
   SUPPLIER_ONBOARDED_BY: 'brought in the supplier', REQUESTED_AND_ACCEPTED: 'requested and accepted the goods themselves',
   LEAVER_REACTIVATED_BY: 'reactivated a leaver', APPROVAL_SET_BY_OTHER: 'set the approval under someone else’s id',
   ACCOUNT_KEYED_BY: 'keyed the payee bank account', CONTROL_OVERRIDDEN_BY: 'overrode a control',
-  PAYEE_IDENTITY_MISMATCH: 'the payee’s identity does not match the account', DIVERTED_TO_OTHER_HOLDER: 'the money went to another account holder',
+  INSTRUCTION_BY: 'wrote the instruction in the correspondence', TARGET_MET_BY_LATER_CREDITED: 'the target was met only by entries reversed later',
+  TARGET_MISSED_ANYWAY: 'the target was missed anyway', PAYEE_IDENTITY_MISMATCH: 'the payee’s identity does not match the account', DIVERTED_TO_OTHER_HOLDER: 'the money went to another account holder',
   SELF_APPROVAL_RECORDED: 'approved their own entry', CLAIM_SUBMITTED_BY: 'submitted the claim',
 }
 export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: string; caseId: string; onBack: () => void; onSpent: () => void }) {
   const [c, setC] = useState<CaseFile | null>(null)
   const [err, setErr] = useState('')
   const [doc, setDocState] = useState<{ d: Doc; hl?: string } | null>(null)
-  const setDoc = (d: Doc, hl?: string) => setDocState({ d, hl })
+  const setDoc = (d: Doc, hl?: string) => isRecord(d.document_id) ? void window.open(recordUrl(d.document_id), '_blank', 'noopener') : setDocState({ d, hl })
   const [entry, setEntry] = useState<string | null>(null)
   const [accuse, setAccuse] = useState(false)
   const [openStep, setOpenStep] = useState<Record<string, boolean>>({})
@@ -59,14 +63,16 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
 
   const checks: [string, string, Check][] = [
     ['Did they act?', 'requested, approved, changed or created something themselves', c.checks.knowledge],
-    ['Is the money tied to them?', 'an account, address or company of theirs, or a record they made', c.checks.money_link],
+    isBooks(c)
+      ? ['Did they have a motive?', 'a target, bonus or covenant the numbers had to meet', { met: !!c.motive?.met, evidence: c.motive?.evidence ?? '', documents: docsFor(c.motive?.document_ids, docIndex(c)) }]
+      : ['Is the money tied to them?', 'an account, address or company of theirs, or a record they made', c.checks.money_link],
     ['Did they hide it?', 'controls bypassed, interest not declared, records altered', c.checks.concealment],
   ]
 
   const idx = docIndex(c)
   const rawTrial = c.trial ?? c.assessment?.trial ?? (new URLSearchParams(location.search).has('mocktrial') ? mockTrial(c) : null)
   const trial = normalizeTrial(rawTrial)
-  const g = gate({ ...c.assessment, money_link_from_document: c.money_link_from_document, trial: rawTrial }, c.verdict)
+  const g = gate({ ...c.assessment, scheme_kind: c.scheme_kind, motive: c.motive, money_link_from_document: c.money_link_from_document, trial: rawTrial }, c.verdict)
   const ruleParsed = new Set(c.trail.flatMap(s => s.hard_links.flatMap(l => l.document_ids)))
   const people = roles(c)
   const openEntry = (tx: string) => setEntry(tx)
@@ -90,6 +96,11 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
           {c.verdict !== 'dismissed' && <GatePills g={g} />}
         </div>
         <p className="cp-headline">{c.headline}</p>
+        {(c.scheme_kind === 'books_misstated' || c.scheme_kind === 'money_taken' || !!c.co_responsible?.length) && <p className="scheme tl-small">
+          {c.scheme_kind === 'books_misstated' && <span className="tag scheme-books" title="cut-off, unshipped sales, capitalised costs, stock or write-offs: nobody pockets money, so the motive replaces the money link">Books made to look better</span>}
+          {c.scheme_kind === 'money_taken' && <span className="tag scheme-money">Money taken</span>}
+          {!!c.co_responsible?.length && <> Also responsible in this scheme (each has their own case): <b>{c.co_responsible.join(', ')}</b></>}
+        </p>}
         {c.verdict !== 'dismissed' && <StrengthBar s={strength(c)} />}
       </header>
 

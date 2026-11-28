@@ -189,7 +189,7 @@ ACTION_WORDS = {
     "RECORD_CREATED_BY": "created a record", "SUPPLIER_ONBOARDED_BY": "set up a supplier", "CONTROL_OVERRIDDEN_BY": "overrode a control",
     "LEAVER_REACTIVATED_BY": "reactivated a leaver", "APPROVAL_SET_BY_OTHER": "set an approval under someone else's id",
     "SELF_APPROVAL_RECORDED": "approved their own entry", "REQUESTED_AND_ACCEPTED": "requested and accepted the goods",
-    "CLAIM_SUBMITTED_BY": "submitted the claim", "HOLDER_IS_HOUSEHOLD": "their household holds the account",
+    "CLAIM_SUBMITTED_BY": "submitted the claim", "INSTRUCTION_BY": "wrote the instruction", "HOLDER_IS_HOUSEHOLD": "their household holds the account",
     "HOLDER_AT_STAFF_ADDRESS": "the account holder lives at their address", "ACCOUNT_FIRST_PAID_FOR_OTHER": "the account is their own pay account",
     "OWNER_IS_STAFF": "owns the payee", "OWNER_IS_HOUSEHOLD": "their household owns the payee",
 }

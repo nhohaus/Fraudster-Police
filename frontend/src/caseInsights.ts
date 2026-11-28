@@ -20,7 +20,16 @@ type CaseLike = {
   draft: { transaction_ids: string[]; document_ids: string[] }
   assessment: Record<string, unknown>
   trial?: unknown
+  scheme_kind?: SchemeKind
+  motive?: { met: boolean; evidence: string; document_ids?: string[] }
 }
+export type SchemeKind = 'money_taken' | 'books_misstated' | 'none'
+/** Books made to look better (cut-off, unshipped sales, capitalised costs, stock, write-offs): nobody pockets money, the motive replaces the money link. */
+export const isBooks = (c: { scheme_kind?: string; assessment?: Record<string, unknown>; trial?: unknown }) =>
+  (c.scheme_kind ?? (c.assessment?.scheme_kind as string | undefined) ?? ((c.trial ?? c.assessment?.trial) as { scheme_kind?: string } | undefined)?.scheme_kind) === 'books_misstated'
+/** A company record cited as evidence ("rec:<path in the records zip>"), not a document received for an entry. */
+export const isRecord = (id = '') => id.startsWith('rec:')
+export const recordUrl = (id: string) => `/api/records/file/${id.replace(/^rec:/, '').split('/').map(encodeURIComponent).join('/')}`
 
 const ACCT = /ACCT-\d+/g
 const stripId = (s = '') => s.replace(/\s*\(p-\d+\)/g, '').trim()
@@ -42,7 +51,7 @@ export function docIndex(c: CaseLike): Record<string, Doc> {
   return out
 }
 export const docsFor = (ids: unknown, idx: Record<string, Doc>): Doc[] =>
-  (Array.isArray(ids) ? ids : []).map(x => typeof x === 'string' ? (idx[x] ?? { document_id: x, filename: x })
+  (Array.isArray(ids) ? ids : []).map(x => typeof x === 'string' ? (idx[x] ?? (isRecord(x) ? { document_id: x, filename: x.slice(4), kind: 'company_record' } : { document_id: x, filename: x }))
     : x && typeof x === 'object' && 'document_id' in x ? (x as Doc) : null).filter((d): d is Doc => !!d)
 
 // ---------- story ----------
@@ -51,7 +60,7 @@ const linkVerb: Record<string, string> = {
   BANK_DETAILS_CHANGED_BY: 'changed the bank details', ACCOUNT_KEYED_BY: 'keyed the payee bank account',
   RECORD_CREATED_BY: 'created the record', SUPPLIER_ONBOARDED_BY: 'brought in the supplier', LEAVER_REACTIVATED_BY: 'reactivated a leaver',
   CONTROL_OVERRIDDEN_BY: 'overrode a control', APPROVAL_SET_BY_OTHER: 'set the approval under someone else’s id',
-  SELF_APPROVAL_RECORDED: 'approved their own entry', CLAIM_SUBMITTED_BY: 'submitted the claim',
+  SELF_APPROVAL_RECORDED: 'approved their own entry', CLAIM_SUBMITTED_BY: 'submitted the claim', INSTRUCTION_BY: 'wrote the instruction',
 }
 
 export function story(c: CaseLike): StoryEvent[] {
@@ -76,7 +85,9 @@ export function story(c: CaseLike): StoryEvent[] {
       const acct = accountsOf(s)[0]
       const by = [s.ledger.preparer && `keyed by ${s.ledger.preparer}`, s.ledger.approver && `approved by ${s.ledger.approver}`].filter(Boolean).join(', ')
       ev.push({ date: s.ledger.date, who: 'Company', kind: 'payment', amount: s.ledger.amount, tx: s.transaction_id,
-        text: `paid ${money(s.ledger.amount)} as a ${sourceLabel(s.ledger.source).toLowerCase()} to ${payeeOf(s.ledger.memo)}${acct ? `, into ${acct}` : ''}${by ? ` (${by})` : ''}` })
+        text: /payable|disbursement|expense|payroll/i.test(s.ledger.source)
+          ? `paid ${money(s.ledger.amount)} as a ${sourceLabel(s.ledger.source).toLowerCase()} to ${payeeOf(s.ledger.memo)}${acct ? `, into ${acct}` : ''}${by ? ` (${by})` : ''}`
+          : `booked ${money(s.ledger.amount)} as a ${sourceLabel(s.ledger.source).toLowerCase()}: ${s.ledger.memo}${by ? ` (${by})` : ''}` })
     }
   }
   return ev.sort((a, b) => a.date.localeCompare(b.date) || (a.kind === 'payment' ? 1 : -1))
@@ -183,7 +194,7 @@ export function roles(c: CaseLike): PersonRole[] {
 export type Strength = { level: 'strong' | 'moderate' | 'thin'; checksMet: number; hardLinks: number; redFlags: number; documents: number; entries: number; total: number }
 export function strength(c: CaseLike): Strength {
   const steps = caseSteps(c)
-  const money = c.checks.money_link.met || !!c.money_link_from_document
+  const money = isBooks(c) ? !!c.motive?.met : c.checks.money_link.met || !!c.money_link_from_document
   const checksMet = [c.checks.knowledge.met, money, c.checks.concealment.met].filter(Boolean).length
   const hardLinks = steps.flatMap(s => s.hard_links).filter(l => l.strength === 'hard' && (!c.person.name || l.person_hint.includes(c.person.name))).length
   const redFlags = steps.flatMap(s => s.documents.flatMap(d => d.shows ?? [])).filter(x => x.red_flag).length
@@ -284,12 +295,13 @@ export function mockTrial(c: CaseLike): unknown {
 }
 
 // ---------- gate (replaces the LLM confidence, which does not tell right from wrong) ----------
-export type Gate = { acted: boolean; money: boolean; refuted?: number; tested?: number; passed: boolean }
-export function gate(a: { knowledge?: { met?: boolean }; benefit?: { met?: boolean }; money_link_from_document?: string; trial?: unknown } | undefined, verdict: string): Gate {
+export type Gate = { acted: boolean; money: boolean; refuted?: number; tested?: number; passed: boolean; books?: boolean }
+export function gate(a: { knowledge?: { met?: boolean }; benefit?: { met?: boolean }; motive?: { met?: boolean }; scheme_kind?: string; money_link_from_document?: string; trial?: unknown } | undefined, verdict: string): Gate {
   const t = normalizeTrial(a?.trial)
-  const acted = !!a?.knowledge?.met, money = !!a?.benefit?.met || !!a?.money_link_from_document
+  const books = isBooks({ scheme_kind: a?.scheme_kind, trial: a?.trial })
+  const acted = !!a?.knowledge?.met, money = books ? !!a?.motive?.met : !!a?.benefit?.met || !!a?.money_link_from_document
   const tested = t?.contra.length, refuted = t?.contra.filter(p => p.ruledOut).length
-  return { acted, money, tested, refuted, passed: verdict === 'suggested' && acted && money && (tested == null || refuted === tested) }
+  return { acted, money, tested, refuted, books, passed: verdict === 'suggested' && acted && money && (tested == null || refuted === tested) }
 }
 
 /** Who really set the approval when the change history shows it was entered under another person's id. */

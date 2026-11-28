@@ -20,7 +20,7 @@ const LINK: Record<string, [string, 'account' | 'entry']> = {
   RECORD_CREATED_BY: ['created the record', 'entry'], SUPPLIER_ONBOARDED_BY: ['set up the supplier', 'entry'],
   CONTROL_OVERRIDDEN_BY: ['overrode a control', 'entry'], REQUESTED_AND_ACCEPTED: ['requested and accepted', 'entry'],
   LEAVER_REACTIVATED_BY: ['reactivated a leaver', 'entry'], CLAIM_SUBMITTED_BY: ['submitted the claim', 'entry'],
-  SELF_APPROVAL_RECORDED: ['approved own entry', 'entry'], CLAIM_EXCEEDS_RECEIPT: ['claimed more than the receipt', 'entry'],
+  SELF_APPROVAL_RECORDED: ['approved own entry', 'entry'], INSTRUCTION_BY: ['instructed it', 'entry'], CLAIM_EXCEEDS_RECEIPT: ['claimed more than the receipt', 'entry'],
 }
 
 export function buildMap(steps: Step[], profiles: Profile[], roles: PersonRole[], flows: Flow[]): { nodes: MapNode[]; edges: MapEdge[]; width: number; height: number } {
@@ -137,7 +137,7 @@ export default function CaseMap({ steps, profiles, roles, flows, onDoc, onEntry,
   const [hover, setHover] = useState<string | null>(null)
   const narrow = useNarrow()
   const node = (id: string) => map.nodes.find(n => n.id === id)!
-  const openEdge = (e: MapEdge) => e.docs.length ? onDoc(e.docs[0]) : e.tx ? onEntry(e.tx) : undefined
+  const openEdge = (e: MapEdge) => e.docs.length ? onDoc(e.docs.find(d => !d.startsWith('rec:')) ?? e.docs[0]) : e.tx ? onEntry(e.tx) : undefined
   const selected = sel ? map.nodes.find(n => n.id === sel) : null
   const ids = new Set(profiles.map(p => p.person_id))
   if (!profiles.length) return null

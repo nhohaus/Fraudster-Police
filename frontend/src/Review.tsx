@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { get, post } from './api'
 
-type Gate = { run_id: string; case_id: string; verdict: string; reason: string; acted: boolean; money: boolean; trial: string | null; trial_reason: string; refuted: number; tested: number | null }
+type Gate = { scheme_kind?: string; run_id: string; case_id: string; verdict: string; reason: string; acted: boolean; money: boolean; trial: string | null; trial_reason: string; refuted: number; tested: number | null }
 type Alt = { person_id: string; name: string; did: string[]; entries: string[]; gate?: Gate }
 type Acc = {
   accusation_id: string; run_id: string; person_id: string; name: string; transaction_ids: string[]; document_ids: string[]; reasoning: string
@@ -111,7 +111,7 @@ function GateLine({ g }: { g?: Gate }) {
   return (
     <span className="pills gate">
       <span className={`pill ${g.acted ? 'yes' : 'no'}`}>{g.acted ? '✓' : '✕'} acted</span>
-      <span className={`pill ${g.money ? 'yes' : 'no'}`}>{g.money ? '✓' : '✕'} money</span>
+      <span className={`pill ${g.money ? 'yes' : 'no'}`}>{g.money ? '✓' : '✕'} {g.scheme_kind === 'books_misstated' ? 'motive' : 'money'}</span>
       {g.tested != null && <span className={`pill ${g.refuted === g.tested ? 'yes' : 'no'}`}>{g.refuted}/{g.tested} refuted</span>}
       <span className={`sev ${g.verdict === 'suggested' ? 'high' : g.verdict === 'review' ? 'med' : 'low'}`}>{g.verdict === 'suggested' ? 'passes' : g.verdict === 'review' ? 'review' : g.verdict}</span>
     </span>
