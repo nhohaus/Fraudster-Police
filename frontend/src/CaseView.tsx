@@ -32,6 +32,8 @@ const linkLabel: Record<string, string> = {
   SUPPLIER_ONBOARDED_BY: 'brought in the supplier', REQUESTED_AND_ACCEPTED: 'requested and accepted the goods themselves',
   LEAVER_REACTIVATED_BY: 'reactivated a leaver', APPROVAL_SET_BY_OTHER: 'set the approval under someone else’s id',
   ACCOUNT_KEYED_BY: 'keyed the payee bank account', CONTROL_OVERRIDDEN_BY: 'overrode a control',
+  PAYEE_IDENTITY_MISMATCH: 'the payee’s identity does not match the account', DIVERTED_TO_OTHER_HOLDER: 'the money went to another account holder',
+  SELF_APPROVAL_RECORDED: 'approved their own entry', CLAIM_SUBMITTED_BY: 'submitted the claim',
 }
 export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: string; caseId: string; onBack: () => void; onSpent: () => void }) {
   const [c, setC] = useState<CaseFile | null>(null)

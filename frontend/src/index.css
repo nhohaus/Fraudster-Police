@@ -553,3 +553,5 @@ table.simple td.num { text-align: right; font-variant-numeric: tabular-nums; }
 }
 .ledger > * { min-width: 0; }
 .policies { grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
+.fa-pro li.unproven { border-left-color: var(--line); } .fa-pro li.unproven > p { color: var(--muted); }
+.fa-status.pro { color: var(--high); }

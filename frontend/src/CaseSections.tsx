@@ -92,22 +92,31 @@ export function Roles({ people }: { people: PersonRole[] }) {
   )
 }
 
+const aspectLabel: Record<string, string> = { act: 'The act', money: 'The money', intent: 'The intent', other: 'Other' }
+const statusLabel: Record<string, string> = { contradicted: 'contradicted by documents', unsupported: 'nothing supports it' }
+
 export function ForAndAgainst({ t, idx, onDoc, onEntry }: { t: Trial; idx: Record<string, Doc>; onDoc: OpenDoc; onEntry: OpenEntry }) {
   const ruledOut = t.contra.filter(p => p.ruledOut).length
   return (
     <section className="cp-section">
       <h2>For and against</h2>
+      {t.failed && <div className="notice"><b>The judge could not run on this case</b> (the AI call failed), so it stays with you to decide. Arguments below may be incomplete.</div>}
       <div className="cp-two">
         <div className="card fa fa-pro">
           <h3>Why it must be right</h3>
-          <ul>{t.pro.map((p, i) => <li key={i}><p>{p.point}</p><DocChips docs={docsFor(p.documents, idx)} onDoc={onDoc} /></li>)}</ul>
+          <ul>{t.pro.map((p, i) => {
+            const unproven = !!p.aspect && !p.documents.length
+            return <li key={i} className={unproven ? 'unproven' : ''}>
+              {p.aspect && <span className={`fa-status ${unproven ? 'open' : 'pro'}`}>{aspectLabel[p.aspect] ?? pretty(p.aspect)}{unproven ? ' · not proven by any document' : ''}</span>}
+              <p>{p.point}</p><DocChips docs={docsFor(p.documents, idx)} onDoc={onDoc} /></li>
+          })}</ul>
           {!t.pro.length && <p className="muted">No argument made.</p>}
         </div>
         <div className="card fa fa-contra">
           <h3>Why it could be wrong <span className="muted">· {ruledOut} of {t.contra.length} ruled out</span></h3>
           <ul>{t.contra.map((p, i) => (
             <li key={i} className={p.ruledOut ? 'ruled' : p.ruledOut === false ? 'open' : ''}>
-              <span className={`fa-status ${p.ruledOut ? 'ok' : 'open'}`}>{p.ruledOut ? '✓ Ruled out' : p.ruledOut === false ? '? Still open' : '·'}</span>
+              <span className={`fa-status ${p.ruledOut ? 'ok' : 'open'}`}>{p.ruledOut ? `✓ Ruled out${p.status ? ` · ${statusLabel[p.status] ?? p.status}` : ''}` : p.ruledOut === false ? '? Still open · the documents support it' : '·'}</span>
               <p>{p.point}</p>
               {(p.kind || p.plausibility) && <span className="tl-small muted">{[p.kind && pretty(p.kind), p.plausibility && `${p.plausibility} plausibility`].filter(Boolean).join(' · ')}</span>}
               {p.answer && <p className="muted tl-small">{p.ruledOut ? 'Ruled out because: ' : 'Judge: '}{p.answer}</p>}
