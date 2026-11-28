@@ -14,8 +14,8 @@ Phases (progress is written to `run_jobs`, results to `run_cases`, so any instan
                 (max PER_LEAD units), request one more entry and assess again
   4. conclude - merge by responsible person; sort into suggested accusations / needs review / dismissed
 
-A suggestion needs: a named employee, >= 2 of knowledge/benefit/concealment met, a money link (benefit), and
-confidence >= 0.6. Anything short of that goes to "needs review" with the reason. People send accusations.
+A suggestion needs: a named employee, knowing involvement (they acted: requested, approved, changed, created) AND
+a money link (a document ties the money to them), and confidence >= 0.6. Anything short of that goes to "needs review" with the reason. People send accusations.
 """
 
 from __future__ import annotations
@@ -61,10 +61,17 @@ def _now() -> datetime:
     return datetime.fromtimestamp(time.time(), UTC)
 
 
+_ready: set[str] = set()
+
+
 def ensure(dataset: str) -> None:
+    """Create tables once per process (not on every request)."""
+    if dataset in _ready:
+        return
     investigator.ensure(dataset)
     for ddl in DDL:
         client(dataset).command(ddl)
+    _ready.add(dataset)
 
 
 class Job:
@@ -214,8 +221,11 @@ def _verdict(a: dict) -> tuple[str, str]:
         return "dismissed", a.get("reasoning", "")[:300] or "no responsible person found"
     if not a.get("responsible_person_id"):
         return "review", "the person named is not in the staff directory"
-    if a.get("recommendation") == "accuse" and len(met) >= 2 and "benefit" in met and a.get("confidence", 0) >= MIN_CONFIDENCE:
-        return "suggested", f"{len(met)} of 3 checks met incl. a money link; confidence {a.get('confidence', 0):.0%}"
+    if (a.get("recommendation") == "accuse" and "knowledge" in met and "benefit" in met
+            and a.get("confidence", 0) >= MIN_CONFIDENCE):
+        return "suggested", f"{len(met)} of 3 checks met: they acted and the money is tied to them; confidence {a.get('confidence', 0):.0%}"
+    if "knowledge" not in met:
+        return "review", "no document shows this person acted (money received alone can be a mis-sent payment)"
     if "benefit" not in met:
         return "review", "no document ties the money to this person (control breach only: decoy risk)"
     if len(met) < 2:
@@ -359,9 +369,12 @@ def cases(dataset: str, run_id: str) -> list[dict]:
                                    ORDER BY verdict = 'suggested' DESC, verdict = 'review' DESC, confidence DESC""",
                        {"r": run_id, "j": job.get("job_id", "")})
     titles = {p["person_id"]: p["title"] for p in query_dicts(dataset, "SELECT person_id, title FROM people")}
+    accused = {a["person_id"]: a["correct"] for a in query_dicts(
+        dataset, "SELECT person_id, argMax(correct, at) AS correct FROM run_accusations GROUP BY person_id")}
     for r in rows:
         r["assessment"] = json.loads(r["assessment"])
         r["title"] = titles.get(r["person_id"], "")
+        r["accused"] = accused.get(r["person_id"], None) if r["person_id"] in accused else None
     return rows
 
 

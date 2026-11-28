@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import AccuseDialog, { type Assessment } from './AccuseDialog'
+import { type Assessment } from './AccuseDialog'
+import CaseView from './CaseView'
 import { get, post } from './api'
-import EntryDrawer from './EntryPanel'
 import type { Run } from './runStore'
 
 type Job = {
@@ -12,7 +12,7 @@ type Job = {
 }
 type Case = {
   case_id: string; lead_type: string; lead_id: string; lead_name: string; verdict: 'suggested' | 'review' | 'dismissed'
-  person_id: string; person_name: string; title: string; confidence: number; reason: string; assessment: Assessment; entries: string[]
+  person_id: string; person_name: string; title: string; confidence: number; reason: string; assessment: Assessment & { headline?: string }; entries: string[]; accused?: number | null
 }
 
 const phaseLabel: Record<string, string> = {
@@ -40,8 +40,7 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
     }).catch(() => {})
   }, [run?.unit_budget])
   const changeTarget = (t: number) => { setTarget(t); if (!budgetEdited) setBudget(t * UNITS_PER_PERSON) }
-  const [entry, setEntry] = useState<string | null>(null)
-  const [accuse, setAccuse] = useState<Assessment | null>(null)
+  const [openCase, setOpenCase] = useState<string | null>(null)
   const [showDismissed, setShowDismissed] = useState(false)
   const [err, setErr] = useState('')
 
@@ -65,6 +64,8 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
     setErr('')
     try { setJob((await post<Job>(`/api/runs/${runId}/investigate`, { target, budget: units }))) } catch (e) { setErr(String(e)) }
   }
+
+  if (openCase) return <CaseView runId={runId} caseId={openCase} onBack={() => { setOpenCase(null); load() }} onSpent={onSpent} />
 
   const p = job.progress
   const suggested = cases.filter(c => c.verdict === 'suggested')
@@ -136,12 +137,12 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
         </div>
       )}
 
-      {suggested.length > 0 && <Section title="Suggested accusations" hint="money link plus at least two of three checks, each backed by documents">
-        {suggested.map(c => <CaseCard key={c.case_id} c={c} onOpen={setEntry} onAccuse={setAccuse} />)}
+      {suggested.length > 0 && <Section title="Suggested accusations" hint="they acted and the money is tied to them, both shown by documents">
+        {suggested.map(c => <CaseCard key={c.case_id} c={c} onOpen={() => setOpenCase(c.case_id)} />)}
       </Section>}
 
       {review.length > 0 && <Section title="Needs your judgement" hint="something is off, but the evidence is not enough to accuse yet">
-        {review.map(c => <CaseCard key={c.case_id} c={c} onOpen={setEntry} onAccuse={setAccuse} />)}
+        {review.map(c => <CaseCard key={c.case_id} c={c} onOpen={() => setOpenCase(c.case_id)} />)}
       </Section>}
 
       {dismissed.length > 0 && (
@@ -150,15 +151,13 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
             <h2>{showDismissed ? '▾' : '▸'} Dismissed leads ({dismissed.length})</h2><p>the documents explain them</p>
           </button>
           {showDismissed && <div className="rowlist" style={{ padding: '0 16px 12px' }}>
-            {dismissed.map(c => <div key={c.case_id} className="row" style={{ cursor: 'default' }}>
-              <span><b>{c.lead_name}</b><div className="meta">{c.lead_type}</div></span><span className="meta">{c.reason}</span><span />
-            </div>)}
+            {dismissed.map(c => <button key={c.case_id} className="row" onClick={() => setOpenCase(c.case_id)}>
+              <span><b>{c.lead_name}</b><div className="meta">{c.lead_type === 'person' ? 'person' : 'supplier / payee'}</div></span><span className="meta">{c.reason}</span><span className="muted">›</span>
+            </button>)}
           </div>}
         </div>
       )}
 
-      {entry && <EntryDrawer entry={entry} runId={runId} onClose={() => setEntry(null)} onSpent={onSpent} />}
-      {accuse && <AccuseDialog a={accuse} runId={runId} onClose={() => setAccuse(null)} onSent={() => { setAccuse(null); onSpent() }} />}
     </div>
   )
 }
@@ -167,39 +166,25 @@ function Section({ title, hint, children }: { title: string; hint: string; child
   return <div className="section"><div className="section-head"><h2>{title}</h2><p className="muted">{hint}</p></div><div className="cases">{children}</div></div>
 }
 
-function CaseCard({ c, onOpen, onAccuse }: { c: Case; onOpen: (t: string) => void; onAccuse: (a: Assessment) => void }) {
+function CaseCard({ c, onOpen }: { c: Case; onOpen: () => void }) {
   const a = c.assessment
-  const [open, setOpen] = useState(false)
-  const checks: [string, boolean | undefined][] = [['Knowledge', a.knowledge?.met], ['Money link', a.benefit?.met], ['Concealment', a.concealment?.met]]
+  const checks: [string, boolean | undefined][] = [['Acted', a.knowledge?.met], ['Money tied to them', a.benefit?.met || !!(a as Assessment & { money_link_from_document?: string }).money_link_from_document], ['Hid it', a.concealment?.met]]
+  const headline = a.headline || a.reasoning
   return (
-    <div className={`card casecard ${c.verdict}`}>
+    <button className={`card casecard ${c.verdict}`} onClick={onOpen}>
       <div className="cc-top">
         <div>
-          <div className="cc-name">{c.person_name || c.lead_name}</div>
-          <div className="muted cc-sub">{c.title}{c.title && ' · '}found via {c.lead_type === 'person' ? 'person' : 'supplier/payee'} lead {c.lead_name}
-            {a.also_via?.length ? ` and ${a.also_via.join(', ')}` : ''}</div>
+          <div className="cc-name">{c.person_name || c.lead_name} {c.accused != null && <span className={`tag ${c.accused === 1 ? 'ok' : ''}`}>{c.accused === 1 ? 'accused · correct' : c.accused === 0 ? 'accused · wrong' : 'accused'}</span>}</div>
+          <div className="muted cc-sub">{c.title}{c.title && ' · '}via {c.lead_type === 'person' ? 'person' : 'supplier/payee'} lead {c.lead_name}</div>
         </div>
         <div className="conf"><div className="conf-bar"><i style={{ width: `${Math.round(c.confidence * 100)}%` }} /></div><span>{Math.round(c.confidence * 100)}% confident</span></div>
       </div>
-      <div className="pills">{checks.map(([k, v]) => <span key={k} className={`pill ${v ? 'yes' : 'no'}`}>{v ? '✓' : '✕'} {k}</span>)}</div>
-      <p className="cc-reason">{c.verdict === 'review' ? <><b>Why not yet:</b> {c.reason}</> : c.reason}</p>
-      <p className={`cc-text ${open ? '' : 'clamp'}`}>{a.reasoning}</p>
+      <p className="cc-headline clamp">{headline}</p>
+      {c.verdict === 'review' && <p className="cc-reason"><b>Why not yet:</b> {c.reason}</p>}
       <div className="cc-actions">
-        <button className="linkish muted" onClick={() => setOpen(o => !o)}>{open ? 'Less' : 'Full reasoning and evidence'}</button>
-        <span className="spacer" />
-        {c.person_id && <button className={`btn ${c.verdict === 'suggested' ? 'primary' : ''}`} onClick={() => onAccuse({ ...a, title: c.title })}>Review & send…</button>}
+        <div className="pills">{checks.map(([k, v]) => <span key={k} className={`pill ${v ? 'yes' : 'no'}`}>{v ? '✓' : '✕'} {k}</span>)}</div>
+        <span className="spacer" /><span className="open-case">Open case →</span>
       </div>
-      {open && (
-        <div className="cc-evidence">
-          {(['knowledge', 'benefit', 'concealment'] as const).map(k => a[k] && (
-            <div key={k} className={`crit ${a[k].met ? 'met' : 'unmet'}`}><span className="mark">{a[k].met ? '✓' : '–'}</span>
-              <span><b>{k === 'benefit' ? 'Money link' : k[0].toUpperCase() + k.slice(1)}:</b> {a[k].evidence}</span></div>
-          ))}
-          {!!a.bystanders?.length && <p className="tl-small"><b>Not responsible:</b> {a.bystanders.map(b => `${b.name} (${b.why_not})`).join('; ')}</p>}
-          <div className="tl-entries">{(a.transaction_ids || []).slice(0, 12).map(t => <button key={t} className="tag code clickable" onClick={() => onOpen(t)}>{t}</button>)}
-            <span className="muted tl-small">{a.document_ids?.length || 0} documents cited</span></div>
-        </div>
-      )}
-    </div>
+    </button>
   )
 }

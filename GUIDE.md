@@ -67,13 +67,16 @@ The **Investigation** page is the start screen.
    suppliers, requests the documents of one entry each (a second one only if needed), reads them and decides who is
    responsible. You can watch the progress or leave the page.
 3. The report shows:
-   - **Suggested accusations**: a money link plus at least two of three checks (knowledge, money link, concealment),
-     each backed by documents.
+   - **Suggested accusations**: documents show the person **acted** (requested, approved, changed or created
+     something) **and** the money is tied to them. Money landing in someone's account alone is not enough: on
+     Practice that was a wrong accusation.
    - **Needs your judgement**: something is off but the evidence isn't enough, with the reason (for example "no
      document ties the money to this person", which is how decoys look).
    - **Dismissed leads**: the documents explain them.
-4. Open **Full reasoning and evidence** on a card, click an entry to see its documents, then **Review & send…** to
-   edit, check and send the accusation. **Nothing is ever sent automatically.**
+4. Click a card to open the **case page**: a one-sentence summary, the three questions (did they act? is the money
+   tied to them? did they hide it?) with the documents that answer them, and **How we got here**: why the lead was
+   flagged, which entries were requested, what each document shows (click to read it), hard links, and who is not
+   to blame. At the bottom, **Review the accusation…** to edit, check and send. **Nothing is ever sent automatically.**
 
 Running it again in a new run lets you compare strategies (different budgets, more or fewer leads) on the **Runs** page.
 The **Leads** page is still there if you want to dig into one person or supplier by hand.

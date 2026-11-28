@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from . import accusations, autorun, evidence, hard_links, investigator
+from . import accusations, autorun, casefile, evidence, hard_links, investigator
 from .config import settings
 from .pbc_client import valid_tx
 
@@ -137,3 +137,31 @@ def investigation(run_id: str, dataset: str | None = None):
 def investigation_stop(run_id: str, dataset: str | None = None):
     """Stop starting new leads and requests; the job writes up the leads it finished."""
     return autorun.stop(_ds(dataset), run_id)
+
+
+@router.get("/runs/{run_id}/cases/{case_id}")
+def case_detail(run_id: str, case_id: str, dataset: str | None = None):
+    """The full trail behind one case: lead -> entries -> documents -> checks -> verdict."""
+    try:
+        return casefile.case(_ds(dataset), run_id, case_id)
+    except KeyError as e:
+        raise HTTPException(404, "unknown case") from e
+
+
+@router.get("/documents/{document_id}/text")
+def document_text(document_id: str, dataset: str | None = None):
+    """Readable text of a received document (HTML/CSV as plain text, never rendered as a page). PDFs/images: no text."""
+    from .hard_links import doc_text, doc_type
+    from .pbc_client import PbcClient, valid_doc_id
+    try:
+        document_id = valid_doc_id(document_id)
+    except ValueError as e:
+        raise HTTPException(400, "bad document id") from e
+    c = PbcClient(_ds(dataset))
+    d = c.find_document(document_id)
+    if d is None:
+        raise HTTPException(404, "document not received yet")
+    path = c.download(d)
+    is_text = path.suffix.lower() in (".html", ".htm", ".csv", ".txt")
+    return {"document_id": document_id, "filename": d["filename"], "kind": doc_type(d["filename"]),
+            "content_type": d.get("content_type", ""), "text": doc_text(path)[:20000] if is_text else None}

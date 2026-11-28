@@ -78,8 +78,13 @@ def _parts(c: PbcClient, documents: list[dict]) -> list[types.Part]:
     return parts
 
 
+_ready: set[str] = set()
+
+
 def ensure(dataset: str) -> None:
-    client(dataset).command(DDL)
+    if dataset not in _ready:  # once per process
+        client(dataset).command(DDL)
+        _ready.add(dataset)
 
 
 def cached(dataset: str, tx: str) -> dict | None:

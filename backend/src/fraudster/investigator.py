@@ -62,8 +62,9 @@ class Bystander(BaseModel):
 class Assessment(BaseModel):
     responsible_name: str = Field(description="Full name of the person responsible, exactly as in the records; empty if none")
     responsible_person_id: str = Field("", description="p-... id if known")
+    headline: str = Field("", description="One plain sentence a non-auditor understands: who did what, with how much money, how. No ids.")
     confidence: float = Field(description="0 to 1")
-    knowledge: Criterion = Field(description="Requested, approved, received, created or owns the counterparty?")
+    knowledge: Criterion = Field(description="Did they act: requested, approved, changed, created or own the counterparty? Receiving money alone is not knowledge.")
     benefit: Criterion = Field(description="Personal gain, or a target depends on it?")
     concealment: Criterion = Field(description="Control bypassed, interest not declared, own record, pressure applied?")
     bystanders: list[Bystander] = Field(default_factory=list, description="People on the entries who are not responsible, and why")
@@ -111,10 +112,16 @@ to blame when that holds. Never invent names, ids or documents."""
 
 
 # ---------- storage ----------
+_ready: set[str] = set()
+
+
 def ensure(dataset: str) -> None:
+    if dataset in _ready:  # once per process
+        return
     runs.ensure(dataset)
     evidence.ensure(dataset)
     client(dataset).command(DDL)
+    _ready.add(dataset)
 
 
 def _now() -> datetime:

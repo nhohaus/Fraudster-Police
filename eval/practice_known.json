@@ -1,21 +1,51 @@
 {
-  "_warning": "EVALUATION ONLY. Practice feedback we already received. Runtime code (pipeline, investigator, UI) must never read this folder; tests enforce it. Use it to score strategies after a run, never inside one.",
-  "dataset": "practice",
-  "as_of": "2026-11-28",
-  "people_to_find": 6,
-  "culprits": [
-    {"name": "Callum E. Northwood", "person_id": "p-00019", "title": "Department manager",
-     "scheme": "Supplier invoices paid twice: 21 Vexford Security LLC invoices re-entered under altered numbers (USD 89,913). He changed the supplier's bank details so second payments went to an account tied to him. The AP clerk acted on his instruction.",
-     "counterparty": "Vexford Security LLC",
-     "ledger_visible": "duplicate payments (R02) on the supplier; he is not preparer or approver",
-     "proof_in": "vendor bank-detail change history, account holder records"},
-    {"name": "Lucas K. Fairmore", "person_id": "p-00343", "title": "HR business partner",
-     "scheme": "Two ghost employees: 18 payslips May 2025 - Jan 2026 (USD 128,101 net) paid into two accounts tied to him. He created both payroll records; no approved hire.",
-     "ledger_visible": "mid-year payroll starters; he never keys or approves ledger entries",
-     "proof_in": "payroll/staff record creation, hire approvals, payee bank accounts"}
-  ],
-  "not_culprits": [
-    {"name": "Leslie K. Dunman", "person_id": "p-00115", "why_wrong": "travel allowances just under 500 approved by her manager: looked like threshold avoidance, was not the scheme"},
-    {"name": "Kofi D. Mercombe", "person_id": "p-00197", "why_wrong": "finance manager approving many entries (self-approved, over-limit wire to Cambar Agency): broad approver, not responsible"}
-  ]
+ "_warning": "EVALUATION ONLY. Practice feedback we already received. Runtime code (pipeline, investigator, UI) must never read this folder; tests enforce it. Use it to score strategies after a run, never inside one.",
+ "dataset": "practice",
+ "as_of": "2026-11-28 17:21",
+ "people_to_find": 6,
+ "culprits": [
+  {
+   "name": "Callum E. Northwood",
+   "person_id": "p-00019",
+   "title": "Department manager",
+   "scheme": "Supplier invoices paid twice: 21 Vexford Security LLC invoices re-entered under altered numbers (USD 89,913). He changed the supplier's bank details so second payments went to an account tied to him. The AP clerk acted on his instruction.",
+   "counterparty": "Vexford Security LLC",
+   "ledger_visible": "duplicate payments (R02) on the supplier; he is not preparer or approver",
+   "proof_in": "vendor bank-detail change history, account holder records"
+  },
+  {
+   "name": "Lucas K. Fairmore",
+   "person_id": "p-00343",
+   "title": "HR business partner",
+   "scheme": "Two ghost employees: 18 payslips May 2025 - Jan 2026 (USD 128,101 net) paid into two accounts tied to him. He created both payroll records; no approved hire.",
+   "ledger_visible": "mid-year payroll starters; he never keys or approves ledger entries",
+   "proof_in": "payroll/staff record creation, hire approvals, payee bank accounts"
+  },
+  {
+   "name": "Clara N. Merwell",
+   "person_id": "p-00293",
+   "title": "General ledger accountant",
+   "scheme": "Journal wires booked as a monthly retainer for Lorford Counsel (unlisted payee) paid into her own payroll bank account.",
+   "counterparty": "Lorford Counsel",
+   "ledger_visible": "R07 journal wire to payee not on supplier list; she is a GL accountant (processor)",
+   "proof_in": "payee setup record (account first paid for her payslip), wire instruction"
+  }
+ ],
+ "not_culprits": [
+  {
+   "name": "Leslie K. Dunman",
+   "person_id": "p-00115",
+   "why_wrong": "travel allowances just under 500 approved by her manager: looked like threshold avoidance, was not the scheme"
+  },
+  {
+   "name": "Kofi D. Mercombe",
+   "person_id": "p-00197",
+   "why_wrong": "finance manager approving many entries (self-approved, over-limit wire to Cambar Agency): broad approver, not responsible"
+  },
+  {
+   "name": "Alex N. Blackton",
+   "person_id": "p-00023",
+   "why_wrong": "a relocation allowance meant for a colleague landed in his account, but no document showed he acted (knowledge unmet): money received is not involvement"
+  }
+ ]
 }

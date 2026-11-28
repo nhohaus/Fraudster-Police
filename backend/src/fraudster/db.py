@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 
 import clickhouse_connect
 from clickhouse_connect.driver.client import Client
+from clickhouse_connect.driver.exceptions import OperationalError
 
 from .config import settings
 
@@ -36,5 +37,8 @@ def client(dataset: str | None = None) -> Client:
 
 
 def query_dicts(dataset: str, sql: str, params: dict | None = None) -> list[dict]:
-    res = client(dataset).query(sql, parameters=params or {})
+    try:
+        res = client(dataset).query(sql, parameters=params or {})
+    except OperationalError:  # ClickHouse Cloud dropped an idle connection: one retry on a fresh one
+        res = client(dataset).query(sql, parameters=params or {})
     return [dict(zip(res.column_names, row)) for row in res.result_rows]

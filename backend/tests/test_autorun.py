@@ -29,3 +29,10 @@ def test_hard_bank_change_by_the_person_counts_as_money_link():
     assert autorun._verdict(a)[0] == "suggested"
     a["hard_links"][0]["person_hint"] = "Someone Else (p-1)"
     assert autorun._verdict(a)[0] == "review"
+
+
+def test_money_received_without_acting_goes_to_review():
+    a = _lead("Al", "p-3", 0.8)["assessment"]
+    a["knowledge"] = {"met": False}
+    verdict, reason = autorun._verdict(a)
+    assert verdict == "review" and "acted" in reason
