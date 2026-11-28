@@ -21,3 +21,21 @@ tr.click:hover { background: var(--bg); cursor: pointer; }
 .muted { color: var(--muted); }
 button { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
 @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+
+/* lead board */
+.tabs { display: flex; gap: 4px; }
+.tabs button { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+.tabs button.on { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+section .tabs { margin-bottom: 8px; }
+tr.sel { background: var(--bg); outline: 1px solid var(--line); }
+.chip { display: inline-block; font-size: 11px; padding: 1px 6px; margin: 2px 3px 0 0; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); }
+.chip.w25, .chip.w30, .chip.w35 { border-color: var(--accent); color: var(--accent); }
+.chip.w15, .chip.w20 { border-color: var(--ink); color: var(--ink); }
+.warn { font-size: 12px; color: #9a6200; }
+.score { font-size: 15px; font-weight: 600; }
+h2 { font-size: 18px; margin: 4px 0; }
+h4 { margin: 16px 0 6px; }
+details { border-top: 1px solid var(--line); padding: 6px 0; }
+summary { cursor: pointer; font-size: 13px; }
+.entry { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 10px 0; background: var(--bg); }
+.entry h3 { margin: 2px 0 6px; font-size: 15px; }

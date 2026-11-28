@@ -24,6 +24,9 @@ def client(dataset: str | None = None) -> Client:
         "password": u.password or s.clickhouse_password,
         "secure": u.scheme == "https",
         "send_receive_timeout": 600,
+        # No server session: the API shares this client across request threads, and a ClickHouse
+        # session rejects concurrent queries. Nothing here relies on session state (temp tables etc.).
+        "autogenerate_session_id": False,
     }
     if dataset:
         admin = clickhouse_connect.get_client(**kwargs)

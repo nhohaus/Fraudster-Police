@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from .config import REPO_ROOT, settings
 from .db import query_dicts
+from .leads import router as leads_router
 from .pbc_client import BudgetExceeded, PbcClient
 
 
@@ -32,6 +33,9 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Fraudster Police", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allow_methods=["*"],
                    allow_headers=["*"])
+
+
+app.include_router(leads_router)
 
 
 @app.middleware("http")
