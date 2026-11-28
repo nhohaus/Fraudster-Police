@@ -1,6 +1,10 @@
-"""Full automated investigation for one run: plan -> gather evidence -> assess -> conclude. Never accuses.
+"""Full automated investigation for one run, driven by how many people we need to find. Never accuses.
 
-    start(dataset, run_id, budget=40)   # returns a job id at once; the work runs in a background thread
+    start(dataset, run_id, target=6, budget=30)   # returns at once; the work runs in a background thread
+
+It works down the ranked leads (4 at a time) until `target` different people are suggested for accusation,
+the unit budget is spent, or the leads run out. Practice has 6 people to find, the Final 20; about 5 units per
+person is the budget guideline.
 
 Phases (progress is written to `run_jobs`, results to `run_cases`, so any instance and the UI can follow):
   1. plan     - choose hypotheses: top person and counterparty leads with their best entries to request
@@ -21,7 +25,7 @@ import threading
 import time
 import traceback
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 
 from . import evidence, investigator, runs
@@ -65,7 +69,7 @@ class Job:
         self.started = _now()
         used = int(runs.get(dataset, run_id)["run_units"])
         self.budget_left = max(0, int(params["budget"]) - used)
-        self.progress = {"leads_total": 0, "leads_done": 0, "units_used": 0, "real_units": 0, "documents": 0,
+        self.progress = {"target": int(params.get("target", 0)), "found": 0, "leads_total": 0, "leads_done": 0, "units_used": 0, "real_units": 0, "documents": 0,
                          "suggested": 0, "review": 0, "dismissed": 0, "events": []}
         self.status, self.phase = "running", "plan"
         self.save("running", "plan")
@@ -207,22 +211,39 @@ def _conclude(job: Job, results: list[dict]) -> None:
 
 def _run(job: Job) -> None:
     try:
-        leads = _plan(job)
-        job.progress["leads_total"] = len(leads)
-        job.event(f"Planned {len(leads)} hypotheses; budget {job.budget_left} units")
+        queue = _plan(job)
+        target = int(job.params["target"])
+        job.progress["leads_total"] = len(queue)
+        job.event(f"Looking for {target} people across up to {len(queue)} leads; budget {job.budget_left} units")
         job.save("running", "investigating")
         shared = PbcClient(job.dataset)  # one client: one rate limiter for all workers
-        results = []
+        results, found, active = [], set(), {}
         with ThreadPoolExecutor(WORKERS) as pool:
-            futures = {pool.submit(_work_lead, job, shared, lead): lead for lead in leads}
-            for f in as_completed(futures):
-                lead = futures[f]
-                try:
-                    results.append(f.result())
-                except Exception as e:  # noqa: BLE001 - one bad lead must not stop the investigation
-                    job.event(f"{lead['lead_name']}: failed ({e})")
-                job.bump(leads_done=1)
-                job.save("running", "investigating")
+            while queue or active:
+                # Start new leads only while we still need people and have units left.
+                while queue and len(active) < WORKERS and len(found) < target and job.budget_left > 0:
+                    lead = queue.pop(0)
+                    active[pool.submit(_work_lead, job, shared, lead)] = lead
+                if not active:
+                    break
+                done, _ = wait(active, return_when=FIRST_COMPLETED)
+                for f in done:
+                    lead = active.pop(f)
+                    try:
+                        r = f.result()
+                        results.append(r)
+                        verdict, _ = _verdict(r["assessment"])
+                        pid = r["assessment"].get("responsible_person_id")
+                        if verdict == "suggested" and pid and pid not in found:
+                            found.add(pid)
+                            job.progress["found"] = len(found)
+                            job.event(f"Found {len(found)} of {target}: {r['assessment'].get('responsible_name')}")
+                    except Exception as e:  # noqa: BLE001 - one bad lead must not stop the investigation
+                        job.event(f"{lead['lead_name']}: failed ({e})")
+                    job.bump(leads_done=1)
+                    job.save("running", "investigating")
+        why = ("target reached" if len(found) >= target else "budget used up" if job.budget_left <= 0 else "no leads left")
+        job.event(f"Stopped looking: {why}. Writing up {len(results)} leads.")
         job.save("running", "concluding")
         _conclude(job, results)
         job.event("Done. Review the suggested accusations.")
@@ -232,13 +253,14 @@ def _run(job: Job) -> None:
         job.save("failed", "failed", traceback.format_exc()[-2000:])
 
 
-def start(dataset: str, run_id: str, budget: int = 40, max_leads: int = 24) -> dict:
+def start(dataset: str, run_id: str, target: int = 6, budget: int = 30, max_leads: int = 60) -> dict:
     ensure(dataset)
     running = query_dicts(dataset, """SELECT job_id FROM run_jobs FINAL WHERE run_id = {r:String} AND status = 'running'
                                       AND updated_at > now() - INTERVAL 10 MINUTE""", {"r": run_id})
     if running:
         return status(dataset, run_id)
-    job = Job(dataset, run_id, {"budget": budget, "max_leads": max_leads, "per_lead": PER_LEAD, "workers": WORKERS})
+    job = Job(dataset, run_id, {"target": target, "budget": budget, "max_leads": max_leads, "per_lead": PER_LEAD,
+                                "workers": WORKERS})
     threading.Thread(target=_run, args=(job,), daemon=True, name=f"autorun-{job.job_id}").start()
     return status(dataset, run_id)
 

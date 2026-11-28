@@ -6,8 +6,8 @@ import type { Run } from './runStore'
 
 type Job = {
   job_id?: string; status: 'none' | 'running' | 'done' | 'failed' | 'stalled'; phase?: string; started_at?: string; updated_at?: string
-  params?: { budget: number; max_leads: number }
-  progress?: { leads_total: number; leads_done: number; units_used: number; real_units: number; documents: number
+  params?: { budget: number; max_leads: number; target?: number }
+  progress?: { target?: number; found?: number; leads_total: number; leads_done: number; units_used: number; real_units: number; documents: number
     suggested: number; review: number; dismissed: number; events: { at: string; text: string }[] }
 }
 type Case = {
@@ -23,8 +23,19 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
   const runId = run?.run_id ?? 'baseline'
   const [job, setJob] = useState<Job>({ status: 'none' })
   const [cases, setCases] = useState<Case[]>([])
-  const [budget, setBudget] = useState(run?.unit_budget || 40)
-  const [leads, setLeads] = useState(24)
+  const [target, setTarget] = useState(6)
+  const [budget, setBudget] = useState(run?.unit_budget || 30)
+  const [budgetEdited, setBudgetEdited] = useState(false)
+  const UNITS_PER_PERSON = 5
+
+  useEffect(() => {  // Practice has 6 people to find, the Final 20
+    get<{ dataset: string }>('/api/health').then(h => {
+      const t = h.dataset === 'final' ? 20 : 6
+      setTarget(t)
+      if (!run?.unit_budget) setBudget(t * UNITS_PER_PERSON)
+    }).catch(() => {})
+  }, [run?.unit_budget])
+  const changeTarget = (t: number) => { setTarget(t); if (!budgetEdited) setBudget(t * UNITS_PER_PERSON) }
   const [entry, setEntry] = useState<string | null>(null)
   const [accuse, setAccuse] = useState<Assessment | null>(null)
   const [showDismissed, setShowDismissed] = useState(false)
@@ -32,7 +43,7 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
 
   const load = useCallback(() => get<{ job: Job; cases: Case[] }>(`/api/runs/${runId}/investigation`)
     .then(r => { setJob(r.job); setCases(r.cases) }).catch(e => setErr(String(e))), [runId])
-  useEffect(() => { setJob({ status: 'none' }); setCases([]); setBudget(run?.unit_budget || 40); load() }, [load, run?.unit_budget])
+  useEffect(() => { setJob({ status: 'none' }); setCases([]); load() }, [load])
   useEffect(() => {  // follow a running investigation
     if (job.status !== 'running') return
     const t = setInterval(() => { load(); onSpent() }, 3000)
@@ -40,9 +51,9 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
   }, [job.status, load, onSpent])
 
   async function start() {
-    if (!confirm(`Start a full investigation in "${run?.name ?? 'Baseline'}"?\n\nIt looks at up to ${leads} leads and may request documents for up to ${budget} run units (entries the team already has cost no real units). It never sends an accusation.`)) return
+    if (!confirm(`Start a full investigation in "${run?.name ?? 'Baseline'}"?\n\nIt works through the leads until it has ${target} people to suggest, or has used ${budget} run units (entries the team already has cost no real units). It never sends an accusation.`)) return
     setErr('')
-    try { setJob((await post<Job>(`/api/runs/${runId}/investigate`, { budget, max_leads: leads }))) } catch (e) { setErr(String(e)) }
+    try { setJob((await post<Job>(`/api/runs/${runId}/investigate`, { target, budget }))) } catch (e) { setErr(String(e)) }
   }
 
   const p = job.progress
@@ -66,13 +77,14 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
         <div className="card start">
           <div>
             <h2>{job.status === 'none' ? 'Run the whole investigation automatically' : 'Run it again'}</h2>
-            <p className="muted">The AI picks the most promising leads, requests their documents (several at a time), reads them,
-              decides who is responsible and writes up suggested accusations. You review and send them. Takes about 5–10 minutes.</p>
+            <p className="muted">Tell it how many people to find. The AI works through the most promising leads (several at a time),
+              requests and reads their documents, decides who is responsible and stops once it has that many suggested
+              accusations or the budget is used. You review and send them. Takes about 10–20 minutes.</p>
           </div>
           <div className="start-controls">
-            <label>Unit budget<input className="search" inputMode="numeric" value={budget} onChange={e => setBudget(Number(e.target.value.replace(/\D/g, '')) || 0)} /></label>
-            <label>Leads to examine<input className="search" inputMode="numeric" value={leads} onChange={e => setLeads(Number(e.target.value.replace(/\D/g, '')) || 0)} /></label>
-            <button className="btn primary big" onClick={start} disabled={!budget || !leads}>Start investigation</button>
+            <label>People to find<input className="search" inputMode="numeric" value={target} onChange={e => changeTarget(Number(e.target.value.replace(/\D/g, '')) || 0)} /></label>
+            <label>Unit budget<input className="search" inputMode="numeric" value={budget} onChange={e => { setBudgetEdited(true); setBudget(Number(e.target.value.replace(/\D/g, '')) || 0) }} /></label>
+            <button className="btn primary big" onClick={start} disabled={!budget || !target}>Start investigation</button>
           </div>
         </div>
       )}
@@ -82,9 +94,10 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
           <div className="progress-top">
             <span className="spinner" />
             <b>{phaseLabel[job.phase ?? ''] ?? 'Working'}</b>
-            <span className="muted">{p.leads_done} of {p.leads_total || '…'} leads · {p.units_used} of {job.params?.budget} units</span>
+            <span className="muted">{p.found ?? 0} of {p.target ?? '…'} people found · {p.leads_done} leads examined · {p.units_used} of {job.params?.budget} units</span>
           </div>
-          <div className="bigbar"><i style={{ width: `${p.leads_total ? (p.leads_done / p.leads_total) * 100 : 3}%` }} /></div>
+          <div className="bigbar"><i style={{ width: `${p.target ? Math.max(3, ((p.found ?? 0) / p.target) * 100) : 3}%` }} /></div>
+          <div className="bigbar thin"><i style={{ width: `${Math.min(100, (p.units_used / (job.params?.budget || 1)) * 100)}%` }} /></div>
           <ul className="feed">{[...p.events].reverse().slice(0, 8).map((e, i) => <li key={i}><span className="muted">{e.at}</span> {e.text}</li>)}</ul>
           <p className="hint">You can leave this page; the investigation keeps running.</p>
         </div>
@@ -99,7 +112,7 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
           <div className="kpi"><b>{p.leads_done}</b><span>leads examined</span></div>
           <div className="kpi"><b>{p.units_used}</b><span>units used ({p.real_units} new to the team)</span></div>
           <div className="kpi"><b>{p.documents}</b><span>documents read</span></div>
-          <div className="kpi hl"><b>{suggested.length}</b><span>suggested accusations</span></div>
+          <div className="kpi hl"><b>{suggested.length}{p.target ? <small> / {p.target}</small> : null}</b><span>suggested accusations</span></div>
           <div className="kpi"><b>{review.length}</b><span>need your judgement</span></div>
         </div>
       )}

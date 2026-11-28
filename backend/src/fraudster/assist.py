@@ -116,14 +116,15 @@ def accusations_sync(dataset: str | None = None):
 
 # ---------- full automated investigation ----------
 class InvestigateBody(BaseModel):
-    budget: int = Field(40, ge=1, le=400)
-    max_leads: int = Field(24, ge=1, le=60)
+    target: int = Field(6, ge=1, le=40, description="people to find (Practice 6, Final 20)")
+    budget: int = Field(30, ge=1, le=400)
+    max_leads: int = Field(60, ge=1, le=120)
 
 
 @router.post("/runs/{run_id}/investigate")
 def investigate(run_id: str, body: InvestigateBody, dataset: str | None = None):
     """Start the whole investigation in the background. It requests documents within the budget but never accuses."""
-    return autorun.start(_ds(dataset), run_id, body.budget, body.max_leads)
+    return autorun.start(_ds(dataset), run_id, body.target, body.budget, body.max_leads)
 
 
 @router.get("/runs/{run_id}/investigation")
