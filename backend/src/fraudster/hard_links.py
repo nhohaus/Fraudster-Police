@@ -503,6 +503,14 @@ def _households_changed_at(dataset: str) -> datetime | None:
     return at
 
 
+def current_sql() -> str:
+    """The hard_links rows other queries may read: only each entry's latest extraction, and only if it was made by
+    the current parser version (older rows are stale and get recomputed when the entry is next read)."""
+    return f"""(SELECT * FROM hard_links WHERE version >= {VERSION} AND link_type != ''
+              AND (transaction_id, extracted_at) IN (SELECT transaction_id, max(extracted_at) FROM hard_links
+                                                     GROUP BY transaction_id))"""
+
+
 def _stored(dataset: str, txs: list[str]) -> dict[str, list[dict]]:
     rows = query_dicts(dataset, """
         SELECT transaction_id, link_type, strength, person_hint, detail, document_ids, version, extracted_at FROM hard_links
@@ -594,13 +602,93 @@ def held_entries(dataset: str) -> list[str]:
     return sorted(txs)
 
 
+# ---------- format guard: do this dataset's documents parse the way practice did? ----------
+PARSED_TYPES = {"payee_setup", "account_holder", "personnel_file", "entry_change_history", "vendor_change_history",
+                "bank_change_history", "registry_extract", "vendor_master", "customer_master", "timesheet",
+                "entry_correspondence", "purchase_order", "goods_receipt", "approval_record", "claim_form",
+                "expense_receipt", "incentive_statement"}
+MIN_PARSE_RATE = 0.5
+# Types that are often legitimately empty (no messages, no changes): recognising their structure counts as parsed.
+STRUCTURE = {"entry_correspondence": r"Messages found|" + PERSON,
+             "entry_change_history": r"Changed at|Effective on|Changed on",
+             "vendor_change_history": r"Changed at|Effective on|Changed on",
+             "bank_change_history": r"Changed at|Effective on|Changed on",
+             "timesheet": r"Period,"}
+
+
+def _filled(facts: dict) -> bool:
+    return any(v not in (None, "", [], {}, False) for k, v in facts.items() if k not in ("identical_hours",))
+
+
+def format_report(dataset: str, txs: list[str] | None = None, limit: int = 40) -> dict:
+    """For held entries (default: the latest `limit` we hold): per document type how many were read and how many
+    gave parsed fields, whether staff names `First M. Last (p-N)` and ids appear, and which link types came out.
+    `problems` lists what looks broken (a type we parse that mostly yields nothing, no person ids at all, no
+    links at all). Free: no units, no AI. Run it on the first 20-lead canary of a new dataset."""
+    from .pbc_client import PbcClient
+    c = PbcClient(dataset)
+    txs = (txs or held_entries(dataset))[-limit:]
+    types: dict[str, dict] = {}
+    names = ids = docs_read = 0
+    unknown: dict[str, int] = {}
+    link_types: dict[str, int] = {}
+    for tx in txs:
+        payload = c.cached(tx)
+        if not payload:
+            continue
+        parsed = []
+        for d in payload.get("documents", []):
+            fn = str(d.get("filename", ""))
+            kind = doc_type(fn)
+            if not fn.lower().endswith(TEXT_SUFFIXES):
+                continue
+            try:
+                text = doc_text(c.download(d))
+            except Exception as e:  # noqa: BLE001 - counted as unread
+                unknown["unreadable"] = unknown.get("unreadable", 0) + 1
+                print(f"[hard_links] check: {fn} unreadable ({e})")
+                continue
+            docs_read += 1
+            facts = parse(fn, text)
+            parsed.append((d["document_id"], fn, facts))
+            names += len(re.findall(PERSON, text))
+            ids += len(re.findall(r"\bp-\d+\b", text))
+            if kind in PARSED_TYPES:
+                t = types.setdefault(kind, {"documents": 0, "parsed": 0})
+                t["documents"] += 1
+                t["parsed"] += int(_filled(facts) or bool(kind in STRUCTURE and re.search(STRUCTURE[kind], text)))
+            else:
+                unknown[kind] = unknown.get(kind, 0) + 1
+        staff, owner_of, payee = _lookups(dataset, tx, parsed)
+        for x in links(tx, parsed, staff, owner_of, payee):
+            link_types[x["link_type"]] = link_types.get(x["link_type"], 0) + 1
+    problems = [f"{k}: only {v['parsed']} of {v['documents']} documents gave fields (filename prefix or labels changed?)"
+                for k, v in sorted(types.items()) if v["documents"] >= 3 and v["parsed"] / v["documents"] < MIN_PARSE_RATE]
+    if docs_read and not ids:
+        problems.append("no person ids (p-N) in any document: the name pattern 'First M. Last (p-N)' does not match")
+    if docs_read and not names:
+        problems.append("no staff names in the 'First M. Last (p-N)' form: hard-link person hints will be empty")
+    if docs_read >= 20 and not link_types:
+        problems.append(f"no hard or soft links at all from {docs_read} documents: the parsers do not fit these documents")
+    if docs_read and not any(k in types for k in PARSED_TYPES):
+        problems.append("none of the known document types by filename prefix: check doc_type() / DOC_TYPES")
+    return {"entries": len(txs), "documents_read": docs_read, "types": types, "unknown_types": unknown,
+            "person_names": names, "person_ids": ids, "link_types": dict(sorted(link_types.items())),
+            "problems": problems, "ok": not problems}
+
+
 def main() -> None:
     import argparse
     ap = argparse.ArgumentParser(description="Rule-based hard links from documents we hold (free)")
     ap.add_argument("ids", nargs="*", help="entry numbers (default: every entry we hold documents for)")
     ap.add_argument("--dataset", default=settings().dataset)
     ap.add_argument("--refresh", action="store_true")
+    ap.add_argument("--check", action="store_true", help="format guard: do the held documents parse? (exit 1 if not)")
     a = ap.parse_args()
+    if a.check:
+        report = format_report(a.dataset, a.ids or None)
+        print(json.dumps(report, indent=1))
+        raise SystemExit(0 if report["ok"] else 1)
     total = 0
     for tx in a.ids or held_entries(a.dataset):
         found = extract(a.dataset, tx, refresh=a.refresh)

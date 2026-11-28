@@ -61,11 +61,12 @@ def one(c: dict) -> dict:
     if str(a.get("hard_link_warning", "")).startswith("Held back") and a["hard_links"]:
         a["recommendation"] = "accuse"  # the control-breach guard would no longer hold it back
     autorun._annotate(D, [{"assessment": a}])
-    verdict, why = autorun._verdict(a)
+    verdict, why = autorun._verdict(a, require_trial=False)
     t0 = time.time()
     t = ({"conclusion": "-", "reason": "", "seconds": 0} if "--verdict-only" in sys.argv
          else trial.run(D, c["run_id"], c["lead"], a))  # tried even if _verdict stops it: shows what the trial alone does
-    return {"person": a["responsible_name"], "correct": c["correct"], "run": c["run_id"], "lead": c["lead"]["lead_name"],
+    final = autorun._verdict({**a, "trial": t}, require_trial=True)[0] if t.get("conclusion") != "-" else "-"
+    return {"final": final, "person": a["responsible_name"], "correct": c["correct"], "run": c["run_id"], "lead": c["lead"]["lead_name"],
             "source": c["source"], "verdict_before": verdict, "verdict_reason": why, "trial": t, "wall": round(time.time() - t0, 1)}
 
 
@@ -78,8 +79,8 @@ def main() -> None:
     print(f"\n{'person':22} {'truth':6} {'_verdict':10} {'trial':10} {'final':10} {'s':>5}  lead / reason")
     for r in results:
         t = r["trial"]
-        final = "suggested" if r["verdict_before"] == "suggested" and t["conclusion"] == "suggested" else "review"
-        ok = (final == "suggested") == bool(r["correct"])
+        final = r["final"]
+        ok = (final == "suggested") == bool(r["correct"]) if final != "-" else (r["verdict_before"] == "suggested") == bool(r["correct"])
         print(f"{r['person']:22} {'culprit' if r['correct'] else 'wrong':6} {r['verdict_before']:10} {t['conclusion']:10} "
               f"{final:10} {t['seconds']:5}  {'OK ' if ok else 'BAD'} {r['lead']}: {(t['reason'] or r['verdict_reason'])[:140]}"
               + (f" [settle {t['settling_entry']['transaction_id']}]" if t.get("settling_entry") else ""))

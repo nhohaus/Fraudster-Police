@@ -25,10 +25,13 @@ def test_supported_explanation_sends_case_to_review_with_settling_entry():
     assert t["settling_entry"] == {"transaction_id": "GJ-9", "why": "would show who changed it", "requested": False}
 
 
-def test_supported_without_a_real_document_does_not_count():
-    t = trial.decide([], DEFENSE, _judge("supported", "supported", docs=("doc-invented",)), DOCS, set())
-    assert t["conclusion"] == "suggested"
-    assert {d["status"] for d in t["defense"]} == {"unsupported"}
+def test_trial_fails_closed_without_documents():
+    # "supported" with nothing to cite (an absence such as "no benefit") keeps the case in review
+    t = trial.decide([], DEFENSE, _judge("supported", "unsupported", docs=("doc-invented",)), DOCS, set())
+    assert t["conclusion"] == "review" and [s["kind"] for s in t["surviving"]] == ["someone_else_acted"]
+    # "contradicted" only counts with a real document behind it
+    t = trial.decide([], DEFENSE, _judge("contradicted", "contradicted", docs=("doc-invented",)), DOCS, set())
+    assert t["conclusion"] == "review" and len(t["surviving"]) == 2
 
 
 def test_skipped_explanation_survives_and_unknown_settling_entry_is_dropped():
@@ -92,9 +95,12 @@ def _candidate():
             "transaction_ids": ["GJ-1"], "entry_actors": ["p-9"], "reasoning": "x" * 80}
 
 
-def test_verdict_follows_the_trial():
+def test_verdict_follows_the_trial(monkeypatch):
+    monkeypatch.setattr(autorun.settings(), "trial_enabled", True)
     a = _candidate()
-    assert autorun._verdict(a)[0] == "suggested"
+    assert autorun._verdict(a, require_trial=False)[0] == "suggested"
+    verdict, reason = autorun._verdict(a)  # with the trial on, an untried case is never suggested
+    assert verdict == "review" and "not yet tried" in reason
     a["trial"] = {"conclusion": "review", "reason": "the policy allows it"}
     verdict, reason = autorun._verdict(a)
     assert verdict == "review" and reason == "trial: the policy allows it"

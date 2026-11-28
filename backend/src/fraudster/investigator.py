@@ -21,10 +21,9 @@ from typing import Literal
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from . import evidence, hard_links, records, runs
+from . import evidence, hard_links, llm, records, runs
 from .config import settings
 from .db import client, query_dicts
-from .llm import gemini
 from .pbc_client import PbcClient
 
 DDL = """CREATE TABLE IF NOT EXISTS run_steps (
@@ -276,10 +275,8 @@ def _context(dataset: str, run_id: str) -> dict:
 
 
 def _ask(model: str, system: str, prompt: str, schema: type[BaseModel]) -> dict:
-    res = gemini().models.generate_content(
-        model=model, contents=prompt,
-        config=types.GenerateContentConfig(system_instruction=system, response_mime_type="application/json",
-                                           response_schema=schema, temperature=0.2))
+    res = llm.call(model, prompt, types.GenerateContentConfig(
+        system_instruction=system, response_mime_type="application/json", response_schema=schema, temperature=0.2))
     return json.loads(res.text or "{}")
 
 
@@ -314,8 +311,8 @@ def _lead_entries(dataset: str, lead_type: str, lead_id: str) -> set[str]:
         rows = query_dicts(dataset, "SELECT DISTINCT entry_number FROM person_signals WHERE person_id = {i:String}", {"i": lead_id})
         # entries whose documents show this person acting (document-actor leads, see autorun._document_actors)
         hard_links.ensure(dataset)
-        rows += query_dicts(dataset, """SELECT DISTINCT transaction_id AS entry_number FROM hard_links
-                                        WHERE extract(person_hint, 'p-[0-9]+') = {i:String}""", {"i": lead_id})
+        rows += query_dicts(dataset, f"""SELECT DISTINCT transaction_id AS entry_number FROM {hard_links.current_sql()}
+                                         WHERE extract(person_hint, 'p-[0-9]+') = {{i:String}}""", {"i": lead_id})
     elif lead_type == "pattern":  # a rule with no person or counterparty named, e.g. stock write-offs (R16)
         rows = query_dicts(dataset, "SELECT DISTINCT entry_number FROM signals_scored WHERE rule = {i:String}", {"i": lead_id})
     else:  # flagged entries of the counterparty, plus its other entries (a price-drift lead requests an unflagged invoice)

@@ -21,6 +21,7 @@ a money link (a document ties the money to them), and confidence >= 0.6. Anythin
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import threading
@@ -31,10 +32,10 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from itertools import zip_longest
 
-from . import evidence, investigator, runs, trial
+from . import evidence, hard_links, investigator, runs, trial
 from .config import settings
 from .db import client, query_dicts
-from .pbc_client import PbcClient
+from .pbc_client import BudgetExceeded, PbcClient
 
 DDL = [
     """CREATE TABLE IF NOT EXISTS run_jobs (
@@ -99,6 +100,7 @@ class Job:
         self.progress = {"target": int(params.get("target", 0)), "found": 0, "leads_total": 0, "leads_done": 0, "units_used": 0, "real_units": 0, "documents": 0,
                          "suggested": 0, "review": 0, "dismissed": 0, "events": []}
         self.status, self.phase = "running", "plan"
+        self.cap_reached = False
         self._stop_checked, self._stopped = 0.0, False
         self.save("running", "plan")
 
@@ -230,11 +232,11 @@ def _document_actors(dataset: str) -> list[dict]:
     it only in the documents (processors included: a documented act outweighs volume). Their entries are held already, so re-assessing them for this person costs no units;
     their scored picks (if any) come after. Ranked by distinct kinds of act, then entries."""
     try:
-        rows = query_dicts(dataset, """
+        rows = query_dicts(dataset, f"""
             SELECT extract(h.person_hint, 'p-[0-9]+') AS pid, any(p.name) AS name,
                    uniqExact(h.link_type) AS kinds, groupUniqArray(h.transaction_id) AS txs
-            FROM hard_links h JOIN people p ON p.person_id = extract(h.person_hint, 'p-[0-9]+')
-            WHERE h.link_type IN {t:Array(String)}
+            FROM {hard_links.current_sql()} h JOIN people p ON p.person_id = extract(h.person_hint, 'p-[0-9]+')
+            WHERE h.link_type IN {{t:Array(String)}}
             GROUP BY pid ORDER BY kinds DESC, length(txs) DESC, pid""", {"t": sorted(ACTOR_LINKS)})
     except Exception:  # noqa: BLE001 - no documents read yet in this database: no such stream
         return []
@@ -301,11 +303,26 @@ def _request(job: Job, client_: PbcClient, tx: str) -> bool:
     if not job.reserve():
         return False
     was_cached = client_.cached(tx) is not None
-    res = client_.fetch([tx])
+    try:
+        res = client_.fetch([tx])
+    except BudgetExceeded as e:  # the client's hard unit cap: no more new entries in this process
+        if not job.cap_reached:
+            job.cap_reached = True
+            job.event(f"Unit cap reached ({e}); finishing the leads in flight with the documents we hold")
+        return False
     runs.record(job.dataset, job.run_id, res)
     ok = bool(res) and res[0].status == "ready"
     job.bump(units_used=1, real_units=0 if was_cached else int(ok), documents=len(res[0].documents) if ok else 0)
     return ok
+
+
+def _read(job: Job, name: str, tx: str) -> None:
+    """AI reading of a requested entry. A failure (download or Gemini limits) must not lose the lead and its spent
+    unit: the assessment falls back to the rule-based links, and the reading is retried next time it is read."""
+    try:
+        evidence.extract(job.dataset, tx)
+    except Exception as e:  # noqa: BLE001
+        job.event(f"{name}: reading {tx} failed ({str(e)[:120]}); continuing with rule-based links")
 
 
 def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
@@ -320,7 +337,7 @@ def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
             job.event(f"{name}: budget used up before {tx}")
             break
         spent += 1
-        evidence.extract(job.dataset, tx)
+        _read(job, name, tx)
         assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name, set(entries))
         job.event(f"{name}: {tx} -> {assessment.get('summary', '')}")
         if assessment.get("recommendation") != "request_more":
@@ -354,7 +371,7 @@ def _try(job: Job, client_: PbcClient, lead: dict, a: dict, spent: int) -> tuple
     if not settings().trial_enabled:
         return a, spent
     _annotate(job.dataset, [{"assessment": a}])
-    if _verdict(a)[0] != "suggested":
+    if _verdict(a, require_trial=False)[0] != "suggested":
         _try_co(job, lead, a)  # the main person failing does not clear the others
         return a, spent
     name = lead["lead_name"]
@@ -370,13 +387,13 @@ def _try(job: Job, client_: PbcClient, lead: dict, a: dict, spent: int) -> tuple
         return a, spent
     settle["requested"] = True
     spent += 1
-    evidence.extract(job.dataset, tx)
+    _read(job, name, tx)
     first = a["trial"]
     b = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name,
                             {*lead.get("entries", []), *a.get("transaction_ids", []), tx})
     b["transaction_ids"] = list(dict.fromkeys([*b.get("transaction_ids", []), tx]))
     _annotate(job.dataset, [{"assessment": b}])
-    if _verdict(b)[0] != "suggested":
+    if _verdict(b, require_trial=False)[0] != "suggested":
         b["trial"] = {**first, "rounds": 2, "reason": f"{first['reason']} (after requesting {tx}, the case no longer holds)"}
         return b, spent
     b["trial"] = trial.run(job.dataset, job.run_id, lead, b, rounds=2)
@@ -389,15 +406,16 @@ def _try(job: Job, client_: PbcClient, lead: dict, a: dict, spent: int) -> tuple
 def _try_co(job: Job, lead: dict, a: dict) -> None:
     """Each other person named as also responsible gets their own trial if their own case passes the verdict."""
     for i, p in enumerate(persons(a)[1:]):
-        if _verdict({**p, "needs_trial": False})[0] == "suggested":
+        if _verdict(p, require_trial=False)[0] == "suggested":
             a["also_responsible"][i]["trial"] = trial.run(job.dataset, job.run_id, lead, p)
             job.event(f"{lead['lead_name']}: trial of {p['responsible_name']} -> {a['also_responsible'][i]['trial']['conclusion']}")
 
 
 def persons(a: dict) -> list[dict]:
     """The case's responsible person first, then one assessment per other person named as also responsible.
-    They share the evidence (entries, documents, links); each has only their OWN act as knowledge and their own
-    trial. The money link and motive are shared (the same scheme)."""
+    They share the evidence (entries, documents, links); each has only their OWN act as knowledge, their own trial,
+    and a money link or motive only from a document that names THEM: nothing of the main person's benefit, motive,
+    confidence or recommendation carries over."""
     out = [a]
     for c in a.get("also_responsible") or []:
         if not c.get("person_id"):
@@ -406,9 +424,14 @@ def persons(a: dict) -> list[dict]:
         b.update({"responsible_name": c["name"], "responsible_person_id": c["person_id"], "title": c.get("title", ""),
                   "knowledge": {"met": bool(c.get("document_ids")), "evidence": c.get("act", ""),
                                 "document_ids": c.get("document_ids", [])},
-                  "co_with": [a.get("responsible_name", "")], "trial": c.get("trial"),
-                  "needs_trial": settings().trial_enabled})
+                  "benefit": {"met": False, "evidence": "only a document naming this person counts"},
+                  "motive": {"met": False, "evidence": "only a document naming this person counts"},
+                  "co_with": [a.get("responsible_name", "")], "trial": c.get("trial")})
         b["hard_links"] = [x for x in _links(a) if x.get("strength") == "hard" and _names(x, c["person_id"], c["name"])]
+        own_money = _hard_money_link(b) is not None or any(
+            x.get("link_type") == "TARGET_MET_BY_LATER_CREDITED" for x in b["hard_links"])
+        b["recommendation"] = a.get("recommendation") if own_money else "request_more"
+        b["confidence"] = min(float(a.get("confidence") or 0), 0.9) if own_money else 0.0
         out.append(b)
     if len(out) > 1:
         a["co_with"] = [c["name"] for c in a["also_responsible"] if c.get("person_id")]
@@ -428,6 +451,10 @@ ACTOR_LINKS = {"BANK_DETAILS_CHANGED_BY", "RECORD_CREATED_BY", "SUPPLIER_ONBOARD
 # Weaker document acts: count only together with keying/approving a cited entry themselves.
 LEDGER_ACT_LINKS = {"ACCOUNT_KEYED_BY", "SELF_APPROVAL_RECORDED", "CONTROL_OVERRIDDEN_BY", "CLAIM_SUBMITTED_BY",
                     "INSTRUCTION_BY"}
+# Acts a processor (accounts payable, payroll, HR, general ledger, treasury) does every day: they count as the
+# person's act only when a document also ties the money to them (or they are not a processor at all).
+ROUTINE_ACTS = {"BANK_DETAILS_CHANGED_BY", "RECORD_CREATED_BY", "SUPPLIER_ONBOARDED_BY", "LEAVER_REACTIVATED_BY",
+                "REQUESTED_AND_ACCEPTED", "ACCOUNT_KEYED_BY", "SELF_APPROVAL_RECORDED", "CONTROL_OVERRIDDEN_BY"}
 
 _PID = re.compile(r"p-\d+")
 
@@ -459,6 +486,9 @@ def _annotate(dataset: str, results: list[dict]) -> None:
                                    WHERE entry_number IN {t:Array(String)}""", {"t": txs})
     by_tx = {r["entry_number"]: {r["preparer_id"], r["approver_id"]} - {""} for r in rows}
     rules = _target_rules_by_tx(dataset, txs)
+    pids = sorted({p for r in results for p in [r["assessment"].get("responsible_person_id") or "",
+                                                 *[c.get("person_id") or "" for c in r["assessment"].get("also_responsible") or []]] if p})
+    processors = _processors(dataset, pids)
     for r in results:
         a = r["assessment"]
         actors = {t: set(by_tx.get(t, set())) for t in a.get("transaction_ids") or []}
@@ -469,7 +499,20 @@ def _annotate(dataset: str, results: list[dict]) -> None:
                 actors[link["transaction_id"]] -= set(used[:1])
                 actors[link["transaction_id"]] |= set(changer[:1])
         a["entry_actors"] = sorted(set().union(*actors.values())) if actors else []
+        a["processors"] = sorted(processors & {a.get("responsible_person_id") or "",
+                                               *[c.get("person_id") or "" for c in a.get("also_responsible") or []]})
         a["target_rules"] = sorted(set(a.get("target_rules") or []).union(*[rules.get(t, set()) for t in actors]))
+
+
+def _processors(dataset: str, pids: list[str]) -> set[str]:
+    """People whose job is processing (they collect ledger signals by volume): person_scores.is_processor."""
+    if not pids:
+        return set()
+    try:
+        return {r["person_id"] for r in query_dicts(
+            dataset, "SELECT person_id FROM person_scores WHERE is_processor AND person_id IN {p:Array(String)}", {"p": pids})}
+    except Exception:  # noqa: BLE001 - pipeline not run / test stub
+        return set()
 
 
 def _target_rules_by_tx(dataset: str, txs: list[str]) -> dict[str, set[str]]:
@@ -493,15 +536,20 @@ def _acted(a: dict) -> tuple[bool, str]:
     alone is routine; being the payee/claimant/beneficiary is not an act."""
     pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
     mine = [x for x in _links(a) if _names(x, pid, name)]
+    # A processor's everyday acts count only with a document tying the money to them.
+    routine_ok = pid not in (a.get("processors") or []) or _hard_money_link(a) is not None
     for link in mine:
-        if link.get("link_type") in ACTOR_LINKS:
+        if link.get("link_type") in ACTOR_LINKS and (link["link_type"] not in ROUTINE_ACTS or routine_ok):
             return True, link["link_type"]
     if pid and pid in (a.get("entry_actors") or []):
         if "links" not in a:  # assessed before document links were kept: the older, ledger-based rule
             return True, "keyed or approved a cited entry"
         for link in mine:
-            if link.get("link_type") in LEDGER_ACT_LINKS:
-                return True, f"keyed or approved a cited entry and {link['link_type']}"
+            lt = link.get("link_type")
+            # their own claim or request is personal; a self-approval / override / keyed account is processing,
+            # which counts only with a document tying the money to them
+            if lt in LEDGER_ACT_LINKS and (lt not in ROUTINE_ACTS or _hard_money_link(a) is not None):
+                return True, f"keyed or approved a cited entry and {lt}"
     return False, ""
 
 
@@ -525,12 +573,26 @@ def _hard_money_link(a: dict) -> dict | None:
     return None
 
 
-def _verdict(a: dict) -> tuple[str, str]:
+def _trial_gate(a: dict, require_trial: bool) -> tuple[str, str] | None:
+    """With the trial on, nothing is suggested unless its own pro/contra trial cleared it."""
+    t = a.get("trial")
+    if t and t.get("conclusion") != "suggested":  # an innocent explanation survived the pro/contra trial
+        return "review", f"trial: {t.get('reason', '')}"[:600]
+    if require_trial and not (t and t.get("conclusion") == "suggested"):
+        return "review", "not yet tried: the pro/contra trial has not cleared this person"
+    return None
+
+
+def _verdict(a: dict, require_trial: bool | None = None) -> tuple[str, str]:
+    """suggested / review / dismissed with the reason. require_trial (default: the trial is enabled) means a
+    suggestion needs a trial that cleared it; False is only for deciding whether to run the trial."""
+    if require_trial is None:
+        require_trial = settings().trial_enabled
     met = [k for k in ("knowledge", "benefit", "concealment") if (a.get(k) or {}).get("met")]
     link = _hard_money_link(a)
     if link and "benefit" not in met:
         met.append("benefit")  # the document link counts as the money link even if the AI judged it unproven
-        a["money_link_from_document"] = f"{link['link_type']}: {link['detail']}"
+        a["money_link_from_document"] = f"{link['link_type']}: {link.get('detail', '')}"
     if a.get("recommendation") == "drop" or not a.get("responsible_name"):
         return "dismissed", a.get("reasoning", "")[:300] or "no responsible person found"
     if not a.get("responsible_person_id"):
@@ -539,16 +601,13 @@ def _verdict(a: dict) -> tuple[str, str]:
     others = _other_actors(a)
     pointer = f"; the documents show {', '.join(others)} acting: investigate them" if others else ""
     if a.get("scheme_kind") == "books_misstated":
-        return _verdict_misstated(a, met, pointer)
+        return _verdict_misstated(a, met, pointer, require_trial)
     if "knowledge" in met and not acted:  # passive payee or beneficiary: never an accusation of this person
         return "dismissed", "the documents only show this person as the payee or beneficiary, not as the one who acted" + pointer
     if (a.get("recommendation") == "accuse" and "knowledge" in met and "benefit" in met
             and a.get("confidence", 0) >= MIN_CONFIDENCE):
-        t = a.get("trial")
-        if a.get("needs_trial") and not t:
-            return "review", "not yet tried: the pro/contra trial has not run for this person"
-        if t and t.get("conclusion") != "suggested":  # an innocent explanation survived the pro/contra trial
-            return "review", f"trial: {t.get('reason', '')}"[:600]
+        if gate := _trial_gate(a, require_trial):
+            return gate
         return "suggested", f"{len(met)} of 3 checks met: they acted and the money is tied to them; confidence {a.get('confidence', 0):.0%}"
     if "knowledge" not in met:
         return "review", "no document shows this person acted (money received alone can be a mis-sent payment)" + pointer
@@ -559,15 +618,16 @@ def _verdict(a: dict) -> tuple[str, str]:
     return "review", f"confidence {a.get('confidence', 0):.0%} or the AI asked for more evidence"
 
 
-def _verdict_misstated(a: dict, met: list[str], pointer: str) -> tuple[str, str]:
+def _verdict_misstated(a: dict, met: list[str], pointer: str, require_trial: bool = False) -> tuple[str, str]:
     """Books made to look better (nobody pockets money): a ledger signal of such a scheme on the case's entries,
     the person's own documented act (they booked, approved or instructed it, or a document names them acting),
     a documented motive (target, bonus, covenant) and concealment or a reversal after the period end."""
     pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
     if not a.get("target_rules"):
         return "review", "called a misstatement, but no ledger signal of one (cut-off, unshipped sale, capitalised cost, stock write-off, period-end journal) on its entries"
-    acted = _acted(a)[0] or pid in (a.get("entry_actors") or []) or any(
-        _names(x, pid, name) for x in _links(a) if x.get("link_type") in ACTOR_LINKS | LEDGER_ACT_LINKS)
+    # booking the entry alone is a clerk's job: it takes a document act of theirs (an instruction or request, an
+    # override, a self-approval, a record or bank change), or keying it together with such an act
+    acted = _acted(a)[0] or any(_names(x, pid, name) for x in _links(a) if x.get("link_type") in ACTOR_LINKS | LEDGER_ACT_LINKS)
     knew = "knowledge" in met and bool((a.get("knowledge") or {}).get("document_ids"))
     mine = [x for x in _links(a) if _names(x, pid, name)]
     motive = (a.get("motive") or {}).get("met") and bool((a.get("motive") or {}).get("document_ids"))
@@ -583,17 +643,19 @@ def _verdict_misstated(a: dict, met: list[str], pointer: str) -> tuple[str, str]
         return "review", "books made to look better, but no concealment or reversal after the period end is documented"
     if a.get("recommendation") != "accuse" or a.get("confidence", 0) < MIN_CONFIDENCE:
         return "review", f"confidence {a.get('confidence', 0):.0%} or the AI asked for more evidence"
-    t = a.get("trial")
-    if a.get("needs_trial") and not t:
-        return "review", "not yet tried: the pro/contra trial has not run for this person"
-    if t and t.get("conclusion") != "suggested":
-        return "review", f"trial: {t.get('reason', '')}"[:600]
+    if gate := _trial_gate(a, require_trial):
+        return gate
     return "suggested", f"books made to look better ({', '.join(a['target_rules'])}): they acted, a documented motive, and it was hidden or reversed"
 
 
 def _conclude(dataset: str, run_id: str, job_id: str, results: list[dict]) -> dict[str, int]:
-    """Merge lead results per responsible person and write run_cases. Returns counts per verdict."""
+    """Merge lead results per responsible person and write run_cases. Returns counts per verdict.
+
+    Works on copies (pooling evidence must never change the live results: a second pass would see wider entries
+    and could flip a case), and over EVERY job of the run (run_cases has one row per person per run, so a later
+    job's weaker case must not overwrite an earlier job's stronger one)."""
     rank = {"suggested": 0, "review": 1, "dismissed": 2}
+    results = [{**copy.deepcopy(r), "_job": job_id} for r in results] + _other_jobs(dataset, run_id, job_id)
     _annotate(dataset, results)
     # A lead that names several responsible people becomes one case per person, sharing the evidence.
     results = [{**r, "assessment": p} for r in results for p in persons(r["assessment"])]
@@ -615,7 +677,7 @@ def _conclude(dataset: str, run_id: str, job_id: str, results: list[dict]) -> di
     for key, (_, _, verdict, reason, r) in best.items():
         a = r["assessment"]
         counts[verdict] += 1
-        rows.append([run_id, job_id, key, r["lead_type"], r["lead_id"], r["lead_name"], verdict,
+        rows.append([run_id, r.get("_job") or job_id, key, r["lead_type"], r["lead_id"], r["lead_name"], verdict,
                      a.get("responsible_person_id", ""), a.get("responsible_name", ""), float(a.get("confidence") or 0),
                      reason, json.dumps(a, default=str), a.get("transaction_ids", []), _now()])
     if rows:
@@ -623,6 +685,13 @@ def _conclude(dataset: str, run_id: str, job_id: str, results: list[dict]) -> di
             "run_id", "job_id", "case_id", "lead_type", "lead_id", "lead_name", "verdict", "person_id", "person_name",
             "confidence", "reason", "assessment", "entries", "updated_at"])
     return counts
+
+
+def _other_jobs(dataset: str, run_id: str, job_id: str) -> list[dict]:
+    """Saved lead results of the run's other jobs (fresh copies, tagged with their job)."""
+    rows = query_dicts(dataset, """SELECT job_id, result FROM run_leads FINAL WHERE run_id = {r:String} AND job_id != {j:String}""",
+                       {"r": run_id, "j": job_id})
+    return [{**json.loads(r["result"]), "_job": r["job_id"]} for r in rows]
 
 
 def _saved_results(dataset: str, job_id: str) -> list[dict]:
@@ -647,7 +716,7 @@ def _run(job: Job) -> None:
                 # Start new leads only while we still need people (and have units, if a budget was set).
                 # Parallelism shrinks as the last people are found.
                 while (queue and len(active) < workers_for(target - len(found)) and len(found) < target
-                       and job.budget_left > 0 and not job.stop_requested()):
+                       and job.budget_left > 0 and not job.cap_reached and not job.stop_requested()):
                     lead = queue.pop(0)
                     active[pool.submit(_work_lead, job, shared, lead)] = lead
                 if not active:
@@ -678,6 +747,7 @@ def _run(job: Job) -> None:
                     job.save("running", "investigating")
         stopped = job.stop_requested()
         why = ("stopped by a person" if stopped else "target reached" if len(found) >= target
+               else "unit cap reached" if job.cap_reached
                else "budget used up" if job.budget_left <= 0 else "no leads left")
         job.event(f"Stopped looking: {why}. Writing up {len(results)} leads.")
         job.save("running", "concluding")
@@ -758,11 +828,8 @@ def reconclude(dataset: str, run_id: str) -> dict:
     j = status(dataset, run_id)
     if j.get("status") == "none":
         return j
-    for row in query_dicts(dataset, """SELECT job_id FROM run_jobs FINAL WHERE run_id = {r:String} AND status != 'running'""",
-                           {"r": run_id}):
-        _conclude(dataset, run_id, row["job_id"], _saved_results(dataset, row["job_id"]))
     if j.get("status") == "running":
-        return j
+        return j  # the running job writes its own findings (over every job of the run)
     counts = _conclude(dataset, run_id, j["job_id"], _saved_results(dataset, j["job_id"]))
     p = j["progress"]
     p.update(counts)

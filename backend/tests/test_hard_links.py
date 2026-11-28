@@ -223,3 +223,51 @@ def test_incentive_statement_shows_whether_the_target_depended_on_later_credits(
     assert ("TARGET_MISSED_ANYWAY", "Omar F. Carrman (p-00053)") in _kinds("T", [("d", "incentive_statement-p-00053.csv", missed)])
     beaten = INCENTIVE.format(target="5000000.00", payout="90000.00")  # met by far, credits or not
     assert not _kinds("T", [("d", "incentive_statement-p-00053.csv", beaten)])
+
+
+def test_format_report_flags_documents_that_do_not_parse(monkeypatch, tmp_path):
+    import fraudster.hard_links as hl
+    good = tmp_path / "entry_change_history-1.csv"
+    good.write_text(CYRUS_CH)
+    bad = tmp_path / "payee_setup-ACCT-1.html"
+    bad.write_text("Totally different layout without the expected labels")
+
+    class C:
+        def __init__(self, dataset):
+            pass
+
+        def cached(self, tx):
+            docs = [{"document_id": "d-good", "filename": good.name}] + [
+                {"document_id": f"d-bad-{i}", "filename": bad.name} for i in range(3)]
+            return {"documents": docs}
+
+        def download(self, d):
+            return good if d["document_id"] == "d-good" else bad
+    monkeypatch.setattr("fraudster.pbc_client.PbcClient", C)
+    monkeypatch.setattr(hl, "_lookups", lambda d, tx, docs: (STAFF, lambda e: None, None))
+    r = hl.format_report("practice", ["GJ-1"])
+    assert r["types"]["payee_setup"] == {"documents": 3, "parsed": 0}
+    assert any("payee_setup" in p for p in r["problems"]) and not r["ok"]
+    assert r["link_types"].get("APPROVAL_SET_BY_OTHER") == 1 and r["person_ids"] >= 1
+
+
+def test_format_report_counts_empty_but_recognised_documents_as_parsed(monkeypatch, tmp_path):
+    import fraudster.hard_links as hl
+    empty = tmp_path / "vendor_change_history-supplier-1.csv"
+    empty.write_text("Record,Supplier bank detail change notices\nEffective on,New remittance account,Reason given\n"
+                     "None recorded,-,-\n")
+
+    class C:
+        def __init__(self, dataset):
+            pass
+
+        def cached(self, tx):
+            return {"documents": [{"document_id": f"d{i}", "filename": empty.name} for i in range(3)]}
+
+        def download(self, d):
+            return empty
+    monkeypatch.setattr("fraudster.pbc_client.PbcClient", C)
+    monkeypatch.setattr(hl, "_lookups", lambda d, tx, docs: ({}, lambda e: None, None))
+    r = hl.format_report("practice", ["GJ-1"])
+    assert r["types"]["vendor_change_history"] == {"documents": 3, "parsed": 3}
+    assert not any("vendor_change_history" in p for p in r["problems"])
