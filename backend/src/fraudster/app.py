@@ -3,12 +3,14 @@
     mise run api    -> http://localhost:8000/docs
 """
 
-import json
+import base64
+import secrets
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -16,9 +18,38 @@ from .config import REPO_ROOT, settings
 from .db import query_dicts
 from .pbc_client import BudgetExceeded, PbcClient
 
-app = FastAPI(title="Fraudster Police")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # On Cloud Run the container starts empty: fetch the free records files the UI links to.
+    s = settings()
+    if not (s.data_dir / s.dataset / "records").exists():
+        from .download import download
+        download(s.dataset)
+    yield
+
+
+app = FastAPI(title="Fraudster Police", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allow_methods=["*"],
                    allow_headers=["*"])
+
+
+@app.middleware("http")
+async def basic_auth(request: Request, call_next):
+    """Password-protect the hosted app (it can spend our metered units). Off when APP_PASSWORD is empty."""
+    s = settings()
+    if not s.app_password or request.url.path == "/api/health":
+        return await call_next(request)
+    try:
+        scheme, _, cred = request.headers.get("authorization", "").partition(" ")
+        user, _, pw = base64.b64decode(cred).decode().partition(":")
+        ok = scheme.lower() == "basic" and secrets.compare_digest(user, s.app_user) \
+            and secrets.compare_digest(pw, s.app_password)
+    except Exception:  # noqa: BLE001
+        ok = False
+    if not ok:
+        return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Fraudster Police"'})
+    return await call_next(request)
 
 
 def ds(dataset: str | None) -> str:
@@ -108,11 +139,10 @@ def pbc(req: PbcRequest, dataset: str | None = None):
 @app.get("/api/documents/{document_id}")
 def document(document_id: str, dataset: str | None = None):
     c = PbcClient(ds(dataset))
-    for f in c.pbc_dir.glob("*.json"):
-        for d in json.loads(f.read_text())["documents"]:
-            if d["document_id"] == document_id:
-                return FileResponse(c.download(d))
-    raise HTTPException(404, "document not received yet")
+    d = c.find_document(document_id)
+    if d is None:
+        raise HTTPException(404, "document not received yet")
+    return FileResponse(c.download(d))
 
 
 # Serve the built frontend in production (mise run build && mise run serve).

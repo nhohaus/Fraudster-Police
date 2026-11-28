@@ -22,17 +22,27 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-pro"
     gradium_api_key: str = ""
 
+    # Basic-auth password for the hosted app (Cloud Run). Empty = no auth (local dev).
+    app_password: str = ""
+    app_user: str = "auditor"
+
+    # Override storage locations (Cloud Run: ephemeral /tmp). Defaults: <repo>/data, <repo>/cache.
+    data_dir_override: str = ""
+    cache_dir_override: str = ""
+    # Also store PBC responses in ClickHouse so the whole team (and the hosted app) share one cache.
+    pbc_cache_clickhouse: bool = True
+
     # Hard cap on metered units the client may spend per dataset (safety net).
     unit_budget_practice: int = 2000
     unit_budget_final: int = 400
 
     @property
     def data_dir(self) -> Path:
-        return REPO_ROOT / "data"
+        return Path(self.data_dir_override) if self.data_dir_override else REPO_ROOT / "data"
 
     @property
     def cache_dir(self) -> Path:
-        return REPO_ROOT / "cache"
+        return Path(self.cache_dir_override) if self.cache_dir_override else REPO_ROOT / "cache"
 
     def unit_budget(self, dataset: str) -> int:
         return self.unit_budget_final if dataset == "final" else self.unit_budget_practice

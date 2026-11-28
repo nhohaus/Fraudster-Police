@@ -14,6 +14,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(s, "audit_clue_base", BASE)
     monkeypatch.setattr(type(s), "cache_dir", property(lambda self: tmp_path))
     monkeypatch.setattr(s, "unit_budget_practice", 3)
+    monkeypatch.setattr(s, "pbc_cache_clickhouse", False)
     monkeypatch.setattr(pbc_client, "MIN_INTERVAL_S", 0)
     c = pbc_client.PbcClient("practice", token="t")
     c._limiter.interval = 0

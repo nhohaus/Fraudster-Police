@@ -2,9 +2,14 @@
 python = "3.12"
 node = "22"
 uv = "latest"
+gcloud = "latest"
 
 [env]
 _.file = ".env"
+# gcloud needs a modern Python; use the mise-managed one on PATH.
+CLOUDSDK_PYTHON = "python3"
+GCP_PROJECT = "berlinhack26ber-4013"
+GCP_REGION = "europe-west3"
 
 [tasks.setup]
 description = "Install all dependencies and start ClickHouse"
@@ -59,3 +64,15 @@ run = "uv run --project backend uvicorn fraudster.app:app --host 0.0.0.0 --port 
 [tasks.usage]
 description = "Show metered usage (free call)"
 run = "uv run --project backend python -m fraudster.pbc_client --usage"
+
+[tasks."gcp:setup"]
+description = "One-time Google Cloud setup (APIs, service account, secrets from .env). Needs GCP_PROJECT"
+run = "deploy/gcp-setup.sh"
+
+[tasks.deploy]
+description = "Build + deploy to Cloud Run. Needs GCP_PROJECT (optional GCP_REGION, DATASET)"
+run = "deploy/deploy.sh"
+
+[tasks."load:cloud"]
+description = "Load the dataset into ClickHouse Cloud (uses CLICKHOUSE_URL from .env)"
+run = "uv run --project backend python -m fraudster.load ${DATASET:-practice}"

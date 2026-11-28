@@ -9,6 +9,9 @@ Design rules (see CHALLENGE.md):
     -> The key is deterministic per (dataset, id), so a replay by any teammate is free as well.
   * 60 requests/min per team and 4 concurrent; 429 has Retry-After; 503 is retryable.
   * A hard unit budget per dataset stops runaway spending.
+  * Responses are stored twice: as files (committed to git) and in ClickHouse tables pbc_responses /
+    pbc_spend, which is the shared team cache when everyone points CLICKHOUSE_URL at ClickHouse Cloud
+    (and the only durable store for the hosted Cloud Run app).
 
 CLI:
     uv run python -m fraudster.pbc_client GJ-2025-0000123 GJ-2025-0000456 [--dry-run]
@@ -23,11 +26,22 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 
 from .config import settings
+from .db import client as ch_client
+
+CH_DDL = [
+    """CREATE TABLE IF NOT EXISTS pbc_responses (
+        transaction_id String, status LowCardinality(String), payload String, fetched_at DateTime64(3)
+    ) ENGINE = ReplacingMergeTree(fetched_at) ORDER BY transaction_id""",
+    """CREATE TABLE IF NOT EXISTS pbc_spend (
+        transaction_id String, units UInt32, status LowCardinality(String), at DateTime64(3)
+    ) ENGINE = MergeTree ORDER BY at""",
+]
 
 MAX_CONCURRENT = 4
 MIN_INTERVAL_S = 60 / 55  # stay just under 60 requests/minute
@@ -80,6 +94,15 @@ class PbcClient:
         self._limiter = _RateLimiter(MIN_INTERVAL_S)
         self._sem = threading.Semaphore(MAX_CONCURRENT)
         self._lock = threading.Lock()
+        self._ch = None
+        if s.pbc_cache_clickhouse:
+            try:
+                self._ch = ch_client(self.dataset)
+                for ddl in CH_DDL:
+                    self._ch.command(ddl)
+            except Exception as e:  # noqa: BLE001 - fall back to file cache only
+                print(f"[pbc] ClickHouse cache unavailable ({e}); using file cache only")
+                self._ch = None
         self._http = httpx.Client(
             base_url=self.base, timeout=120, headers={"Authorization": f"Bearer {self.token}"}
         )
@@ -90,12 +113,24 @@ class PbcClient:
 
     def cached(self, tx: str) -> dict | None:
         p = self._cache_path(tx)
-        return json.loads(p.read_text()) if p.exists() else None
+        if p.exists():
+            return json.loads(p.read_text())
+        if self._ch is not None:
+            rows = self._ch.query("SELECT payload FROM pbc_responses FINAL WHERE transaction_id = {t:String}",
+                                  parameters={"t": tx}).result_rows
+            if rows:
+                p.write_text(rows[0][0])  # mirror to files so it lands in git too
+                return json.loads(rows[0][0])
+        return None
 
     def units_spent(self) -> int:
-        if not self.spend_log.exists():
-            return 0
-        return sum(json.loads(line)["units"] for line in self.spend_log.read_text().splitlines() if line)
+        local = 0
+        if self.spend_log.exists():
+            local = sum(json.loads(line)["units"] for line in self.spend_log.read_text().splitlines() if line)
+        shared = 0
+        if self._ch is not None:
+            shared = int(self._ch.query("SELECT sum(units) FROM pbc_spend").result_rows[0][0] or 0)
+        return max(local, shared)
 
     def _idempotency_key(self, tx: str) -> str:
         return "fp-" + hashlib.sha256(f"{self.dataset}:{tx}".encode()).hexdigest()[:40]
@@ -165,11 +200,34 @@ class PbcClient:
             return  # not cached: free to retry later
         payload = {"transaction_id": res.transaction_id, "status": res.status, "documents": res.documents,
                    "unavailable": res.unavailable, "raw": res.raw, "fetched_at": time.time()}
+        text = json.dumps(payload, indent=1)
+        now = time.time()
         with self._lock:
-            self._cache_path(res.transaction_id).write_text(json.dumps(payload, indent=1))
+            self._cache_path(res.transaction_id).write_text(text)
             with open(self.spend_log, "a") as f:
                 f.write(json.dumps({"tx": res.transaction_id, "units": res.charged_units,
-                                    "status": res.status, "at": time.time()}) + "\n")
+                                    "status": res.status, "at": now}) + "\n")
+            if self._ch is not None:
+                ts = datetime.fromtimestamp(now, UTC)
+                self._ch.insert("pbc_responses", [[res.transaction_id, res.status, text, ts]],
+                                column_names=["transaction_id", "status", "payload", "fetched_at"])
+                self._ch.insert("pbc_spend", [[res.transaction_id, res.charged_units, res.status, ts]],
+                                column_names=["transaction_id", "units", "status", "at"])
+
+    def find_document(self, document_id: str) -> dict | None:
+        """Look up a received document's metadata (files first, then the shared ClickHouse cache)."""
+        for f in self.pbc_dir.glob("*.json"):
+            for d in json.loads(f.read_text())["documents"]:
+                if d["document_id"] == document_id:
+                    return d
+        if self._ch is not None:
+            rows = self._ch.query("SELECT payload FROM pbc_responses FINAL WHERE position(payload, {d:String}) > 0",
+                                  parameters={"d": document_id}).result_rows
+            for (payload,) in rows:
+                for d in json.loads(payload)["documents"]:
+                    if d["document_id"] == document_id:
+                        return d
+        return None
 
     def download(self, document: dict) -> Path:
         """Download a received document (not metered). Cached by document_id."""
