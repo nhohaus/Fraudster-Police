@@ -59,6 +59,17 @@ served from our shared cache, so strategies compare as if starting empty; real u
 team's first request for an entry. Runs store the rule weights and code version they started with. Use the
 **Runs** tab, or `--run <run_id>` on `fraudster.pbc_client`. Tables: `runs`, `run_requests`, `run_accusations`.
 
+## Automated investigation
+
+`backend/src/fraudster/autorun.py` runs a whole investigation for a run in a background thread: plan hypotheses
+(person + counterparty leads, best entry each) -> 4 leads in parallel: request (cache first), `evidence.extract`
+(Gemini facts per entry, cached in `doc_facts`), `investigator.assess`, one more entry if needed (max 2 per lead,
+within the run budget) -> conclude per responsible person into `run_cases` (suggested / review / dismissed).
+Progress in `run_jobs`. It never accuses: `accusations.send` needs a person's confirmation in the UI.
+API: `POST /api/runs/{id}/investigate`, `GET /api/runs/{id}/investigation`. Score a finished run against the known
+practice answers with `mise run eval -- --run <run_id>` (evaluation only). Cloud Run is deployed with
+`--no-cpu-throttling` so the background thread keeps its CPU.
+
 ## Layout
 
 ```

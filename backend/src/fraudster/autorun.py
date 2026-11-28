@@ -67,11 +67,13 @@ class Job:
         self.budget_left = max(0, int(params["budget"]) - used)
         self.progress = {"leads_total": 0, "leads_done": 0, "units_used": 0, "real_units": 0, "documents": 0,
                          "suggested": 0, "review": 0, "dismissed": 0, "events": []}
+        self.status, self.phase = "running", "plan"
         self.save("running", "plan")
 
     def event(self, text: str) -> None:
         with self.lock:
             self.progress["events"] = ([*self.progress["events"], {"at": _now().strftime("%H:%M:%S"), "text": text}])[-80:]
+        self.save(self.status, self.phase)  # persist at once so the UI moves live
 
     def reserve(self, n: int = 1) -> bool:
         with self.lock:
@@ -87,6 +89,7 @@ class Job:
 
     def save(self, status: str, phase: str, error: str = "") -> None:
         with self.lock:
+            self.status, self.phase = status, phase
             progress = json.dumps(self.progress)
         client(self.dataset).insert("run_jobs", [[self.run_id, self.job_id, status, phase, json.dumps(self.params), progress,
                                                   self.started, _now(), error]],
@@ -141,6 +144,7 @@ def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
         tx = next((e for e in entries if e not in runs.requested(job.dataset, job.run_id)), None)
         if tx is None:
             break
+        job.event(f"{name}: requesting {tx}")
         if not _request(job, client_, tx):
             job.event(f"{name}: budget used up before {tx}")
             break

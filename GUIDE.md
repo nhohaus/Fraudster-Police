@@ -53,21 +53,26 @@ A **run** is a fresh attempt. Use one whenever you want to try a different appro
 - *Compare runs* shows run units, real units, documents and, once we send accusations, people found and
   units per person found. **Fewer units for the same people found wins.**
 
-## AI guide: let the AI investigate (you stay in charge)
+## Investigation: let the AI do the whole investigation (you only review)
 
-**AI guide** tab, inside the run you picked:
+The **Investigation** page is the start screen.
 
-1. **Suggest next step**: the AI reads the leads and the documents this run holds, then proposes one step:
-   request the documents of an entry (shows the cost), assess a case, or stop. Thinking takes about a minute.
-2. **Approve** or **Skip** it. Requests from the team's cache cost no real units.
-3. An **assessment** names who the documents point to, with three checks: knowledge, benefit (a money link) and
-   concealment. Accuse only with at least two, backed by documents. A red **"No money link"** box means it may be a
-   decoy: on Practice both wrong accusations were control breaches with no money tied to the person.
-4. **Review accusation…** opens the draft. Edit it, press **Check**, tick "I reviewed…", then send. Nothing is ever
-   sent automatically. On Practice you see right/wrong at once; in the Final a wrong accusation counts against us.
+1. Pick or create a run (top bar), then **Start investigation** with a unit budget (e.g. 30 on Practice, about 100 for
+   the whole Final) and how many leads to look at.
+2. The AI works on its own for about 10–15 minutes, several leads at once: it picks the most promising people and
+   suppliers, requests the documents of one entry each (a second one only if needed), reads them and decides who is
+   responsible. You can watch the progress or leave the page.
+3. The report shows:
+   - **Suggested accusations**: a money link plus at least two of three checks (knowledge, money link, concealment),
+     each backed by documents.
+   - **Needs your judgement**: something is off but the evidence isn't enough, with the reason (for example "no
+     document ties the money to this person", which is how decoys look).
+   - **Dismissed leads**: the documents explain them.
+4. Open **Full reasoning and evidence** on a card, click an entry to see its documents, then **Review & send…** to
+   edit, check and send the accusation. **Nothing is ever sent automatically.**
 
-**Autopilot** lets the AI take several steps on its own (up to the run's unit budget). It never accuses.
-Give the run a unit budget when you create it so autopilot can't overspend.
+Running it again in a new run lets you compare strategies (different budgets, more or fewer leads) on the **Runs** page.
+The **Leads** page is still there if you want to dig into one person or supplier by hand.
 
 ## Practice vs Final
 
