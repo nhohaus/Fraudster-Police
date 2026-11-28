@@ -97,6 +97,26 @@ is often a planted decoy. The backend now builds on that:
 
 `analytics/` is the original DuckDB package from pull request 1, kept for reference only. The app does not use it.
 
+## Final runbook (Sunday 09:00–14:00)
+
+No feedback in the Final and wrong accusations count against us: the app is our own quality control.
+
+| When | Step | Watch for |
+|---|---|---|
+| Before 09:00 | Nothing running; `main` deployed and smoke-tested on practice | — |
+| 09:00 | `DATASET=final mise run download && DATASET=final mise run load && DATASET=final mise run pipeline` | runtime (~20 s at 1M lines) |
+| 09:05 | `DATASET=final uv run --project backend python -m fraudster.check_format final` | every derived parameter OK; parse coverage ≥ 95 %; WARNs |
+| 09:10 | `DATASET=final FINAL_FREEZE_AT=13:00 mise run deploy` (the **only** deploy of the day: a deploy interrupts running investigations) | `/api/health` says `final` |
+| 09:20 | **Canary**: new run, Start investigation with *people to find* 40 and few leads (or `max_leads` 20) | hard links appear per entry (case pages show "Hard link …"; `SELECT link_type, count() FROM hard_links GROUP BY 1`). None → the Final's documents parse differently: stop and fix `hard_links.py` first |
+| 09:40 → 13:00 | Full investigations: new run each time, target 40, *only new people and leads* on | Review page: findings by fraud type (concentration warning), units per person found; job events for "failed" / "unit cap reached" / "stalled" |
+| Continuously | Review suggested cases: open the raw documents behind *acted* and *money tied to them*, check the For-and-against; a teammate signs off, a **different** teammate sends (enforced) | the gate: only "Passes the gate" cases without a typed override |
+| 13:00 | Freeze: start no new investigations | — |
+| 13:30 | Freeze sends; review the Accusation register (sync) | conflicts, alternatives, weakened evidence → **Withdraw** doubtful ones (Final only) |
+| 13:50 | Done | — |
+
+Stop rule: two jobs in a row with no new suggestion, or the unit cap (`UNIT_BUDGET_FINAL`, default 1000; raising it needs a redeploy).
+Practice reference: 6 people found with ~250 units; lead position ~80 for the 6th; ~2–5 leads/min.
+
 ## Layout
 
 ```

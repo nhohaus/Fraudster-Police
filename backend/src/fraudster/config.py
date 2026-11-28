@@ -46,7 +46,7 @@ class Settings(BaseSettings):
 
     # Hard cap on metered units the client may spend per dataset (safety net).
     unit_budget_practice: int = 2000
-    unit_budget_final: int = 400
+    unit_budget_final: int = 1000  # hard safety cap; set before the Final (raising it needs a redeploy)
 
     @property
     def data_dir(self) -> Path:

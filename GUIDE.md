@@ -89,6 +89,13 @@ The **Leads** page is still there if you want to dig into one person or supplier
   Use this to learn which signals actually lead to the right people.
 - **Final (Sunday 09:00–14:00):** much larger company, 20 people. Units count and we only learn results afterwards.
 
+## On Final day
+
+There is no right/wrong feedback in the Final, so the **Review** page is where we check ourselves: every accusation
+we sent, whether it still passes the checks, who else could be responsible, and a **Withdraw** button for doubtful
+ones. In the Final an accusation needs a second teammate's sign-off before it can be sent. The step-by-step
+timetable is in README.md ("Final runbook").
+
 ## Changing things
 
 Spotted something confusing, a lead that's obviously wrong, or an idea for a new check? Write it in the team chat,
