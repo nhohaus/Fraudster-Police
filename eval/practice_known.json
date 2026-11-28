@@ -1,7 +1,7 @@
 {
  "_warning": "EVALUATION ONLY. Practice feedback we already received. Runtime code (pipeline, investigator, UI) must never read this folder; tests enforce it. Use it to score strategies after a run, never inside one.",
  "dataset": "practice",
- "as_of": "2026-11-28 17:21",
+ "as_of": "2026-11-28 19:00",
  "people_to_find": 6,
  "culprits": [
   {
@@ -29,6 +29,23 @@
    "counterparty": "Lorford Counsel",
    "ledger_visible": "R07 journal wire to payee not on supplier list; she is a GL accountant (processor)",
    "proof_in": "payee setup record (account first paid for her payslip), wire instruction"
+  },
+  {
+   "name": "Cyrus C. Halworth",
+   "person_id": "p-00326",
+   "title": "General ledger accountant",
+   "scheme": "Journal wires to an unlisted payee (Jorbrook Architects): he keyed the wire and created the payee account, whose address differs from the registry.",
+   "counterparty": "Jorbrook Architects",
+   "ledger_visible": "R07 journal wire to payee not on supplier list; processor role",
+   "proof_in": "payee setup vs registry extract (identity mismatch), wire instruction"
+  },
+  {
+   "name": "Emil K. Merwood",
+   "person_id": "p-00339",
+   "title": "Department manager",
+   "scheme": "Expense claims above the receipts; when AP queried 'receipt total differs' he replied the amounts are as submitted.",
+   "ledger_visible": "expense claims",
+   "proof_in": "claim forms vs receipts, entry correspondence"
   }
  ],
  "not_culprits": [
@@ -51,6 +68,12 @@
    "name": "Mei T. Winwood",
    "person_id": "p-00288",
    "why_wrong": "leaver kept on payroll (paid after final pay, to an account at her address): she was the payee; the documented act (reactivating her record) was by someone else"
+  },
+  {
+   "name": "Esme Y. Hartman",
+   "person_id": "p-00084",
+   "why_wrong": "money link to her but no documented act by her (passive beneficiary); overridden from review by a person"
   }
- ]
+ ],
+ "found": "5 of 6"
 }
