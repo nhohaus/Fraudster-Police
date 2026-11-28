@@ -87,6 +87,17 @@ def ledger_entry(entry: str, dataset: str | None = None):
     return rows
 
 
+@app.get("/api/ledger/latest")
+def ledger_latest(dataset: str | None = None, limit: int = 200):
+    """Default list for the UI before anything is searched: the most recent entries."""
+    return query_dicts(ds(dataset), """
+        SELECT entry_number, any(l.posting_date) AS date, any(l.source) AS src, any(l.document_number) AS doc,
+               any(l.memo) AS memo_text, sum(l.debit) AS amount, any(l.preparer) AS prep, any(l.approver) AS appr
+        FROM ledger AS l
+        GROUP BY entry_number ORDER BY date DESC, entry_number DESC LIMIT {limit:UInt32}
+    """, {"limit": limit})
+
+
 @app.get("/api/ledger/search")
 def ledger_search(q: str = Query(min_length=2), dataset: str | None = None, limit: int = 200):
     return query_dicts(ds(dataset), """

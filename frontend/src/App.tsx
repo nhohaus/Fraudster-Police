@@ -20,8 +20,8 @@ export default function App() {
   useEffect(() => { refreshUsage() }, [])
 
   useEffect(() => {
-    if (q.length < 2) return
-    const t = setTimeout(() => get<Hit[]>(`/api/ledger/search?q=${encodeURIComponent(q)}`).then(setHits).catch(e => setErr(String(e))), 250)
+    const url = q.length < 2 ? '/api/ledger/latest' : `/api/ledger/search?q=${encodeURIComponent(q)}`
+    const t = setTimeout(() => get<Hit[]>(url).then(h => { setHits(h); setErr('') }).catch(e => setErr(String(e))), q ? 250 : 0)
     return () => clearTimeout(t)
   }, [q])
 
@@ -51,6 +51,7 @@ export default function App() {
       <main>
         <section>
           <input placeholder="Search memo, document no., person, entry…" value={q} onChange={e => setQ(e.target.value)} />
+          <p className="muted">{q.length < 2 ? `Latest ${hits.length} entries. Type 2+ characters to search.` : `${hits.length} matches`}</p>
           {err && <p className="muted">{err}</p>}
           <table>
             <tbody>
