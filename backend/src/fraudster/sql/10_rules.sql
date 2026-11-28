@@ -57,10 +57,11 @@ FROM ap_matched
 WHERE invoice_entry = '' AND invoice_base NOT IN (SELECT Document FROM rec_opening_items WHERE Type = 'payable');
 
 -- R04 >= 3 invoices from one supplier within 7 days, each just under an approval limit (split purchases).
+-- Limits from the authority matrix (params.approval_limits).
 INSERT INTO signals_rules
 WITH near AS (
     SELECT entry_number, supplier_name, posting_date, amount,
-           arrayFirst(l -> amount >= 0.85 * l AND amount < l, [5000., 10000., 25000., 50000., 250000.]) AS lim
+           arrayFirst(l -> amount >= 0.85 * l AND amount < l, (SELECT nums FROM params WHERE key = 'approval_limits')) AS lim
     FROM ap_invoices WHERE kind = 'invoice' AND lim > 0)
 SELECT a.entry_number, 'R04', a.supplier_name, '',
        concat(toString(count()), ' invoices just under ', toString(any(a.lim)), ' within 7 days')
@@ -92,17 +93,19 @@ WHERE ifNull(p.approval_limit, 0) = 0 AND NOT p.unlimited
       SELECT j2.entry_number FROM manual_journals j2 JOIN dlg ON dlg.to_id = j2.approver_id
       WHERE j2.posting_date BETWEEN dlg.d_from AND dlg.d_to);
 
--- R07 journal wire to a payee that is not on the supplier list (tax authorities excluded).
+-- R07 journal wire to a payee that is not on the supplier list. Tax authorities and lenders are excluded by what
+-- the registers document (params.authority_payees / documented_wires), not by name.
 INSERT INTO signals_rules
 SELECT w.entry_number, 'R07', w.payee_raw, '', concat('wire to ', w.payee_raw, ', not on supplier list')
 FROM wire_payments w
 WHERE w.source = 'General' AND w.payee_raw != ''
   AND w.payee_raw NOT IN (SELECT name FROM suppliers)
-  AND w.payee_raw NOT IN ('State Department', 'Federal Tax Deposit Service', 'County Treasurer');
+  AND NOT has((SELECT names FROM params WHERE key = 'authority_payees'), w.payee_raw)
+  AND NOT has((SELECT names FROM params WHERE key = 'documented_wires'), w.entry_number);
 
 -- R07c the same unlisted payee wired by journal again and again (a "retainer" or "instalment" with no supplier
 -- record, contract or invoice behind it): one-off wires are usually fees, a recurring stream to a payee nobody
--- onboarded is where a fictitious payee hides. Wires the rent schedule documents are excluded.
+-- onboarded is where a fictitious payee hides. Wires a register documents (rent, tax, loan) are excluded.
 INSERT INTO signals_rules
 WITH w AS (
     SELECT entry_number, payee_raw, amount, count() OVER (PARTITION BY payee_raw) AS n,
@@ -110,8 +113,8 @@ WITH w AS (
     FROM wire_payments
     WHERE source = 'General' AND payee_raw != ''
       AND payee_raw NOT IN (SELECT name FROM suppliers)
-      AND payee_raw NOT IN ('State Department', 'Federal Tax Deposit Service', 'County Treasurer')
-      AND entry_number NOT IN (SELECT `Journal entry` FROM rec_rent_schedule))
+      AND NOT has((SELECT names FROM params WHERE key = 'authority_payees'), payee_raw)
+      AND NOT has((SELECT names FROM params WHERE key = 'documented_wires'), entry_number))
 SELECT entry_number, 'R07c', payee_raw, '',
        concat(toString(n), ' journal wires to unlisted payee ', payee_raw, ', ', toString(round(total, 2)), ' in total')
 FROM w WHERE n >= 3;
@@ -139,10 +142,12 @@ SELECT entry_number, 'R09a', '', employee_id, concat('amount ', toString(amount)
 FROM (SELECT *, count() OVER (PARTITION BY employee_no, amount) AS n FROM expense_claims WHERE NOT is_repayment)
 WHERE n > 1;
 
--- R09b expense claim just under 500.
+-- R09b expense claim just under the second-approval threshold (params.expense_second_approval: policy text, else
+-- where claims bunch), band = threshold x [0.9, 1).
 INSERT INTO signals_rules
+WITH (SELECT num FROM params WHERE key = 'expense_second_approval') AS t
 SELECT entry_number, 'R09b', '', employee_id, concat('claim ', claim_no, ' for ', toString(amount))
-FROM expense_claims WHERE NOT is_repayment AND amount >= 450 AND amount < 500;
+FROM expense_claims WHERE NOT is_repayment AND t > 0 AND amount >= 0.9 * t AND amount < t;
 
 -- R09c expense approved by someone other than the claimant's manager.
 INSERT INTO signals_rules
@@ -206,16 +211,20 @@ SELECT p.entry_number, 'R10g', '', g.pid,
 FROM payroll p JOIN g ON g.employee_no = p.employee_no JOIN t ON t.title = g.title
 WHERE p.pay_type = 'regular' AND t.n >= 3 AND g.pay > 1.4 * t.med;
 
--- R11 supplier average invoice up every quarter (counterparty level).
+-- R11 supplier average invoice up every quarter of the financial year (counterparty level).
 INSERT INTO signals_rules
 SELECT '', 'R11', supplier_name, '', concat('quarterly averages ', arrayStringConcat(arrayMap(x -> toString(round(x)), avgs), ' -> '))
 FROM (SELECT supplier_name, arrayMap(t -> t.2, arraySort(groupArray((q, a)))) AS avgs
-      FROM (SELECT supplier_name, toQuarter(posting_date) AS q, avg(amount) AS a, count() AS n
-            FROM ap_invoices WHERE kind = 'invoice' AND toYear(posting_date) = 2025 GROUP BY supplier_name, q HAVING n >= 2)
+      FROM (SELECT supplier_name, intDiv(dateDiff('month', (SELECT day FROM params WHERE key = 'fy_start'),
+                                                     toStartOfMonth(posting_date)), 3) + 1 AS q,
+                   avg(amount) AS a, count() AS n
+            FROM ap_invoices WHERE kind = 'invoice'
+              AND posting_date BETWEEN (SELECT day FROM params WHERE key = 'fy_start') AND (SELECT day FROM params WHERE key = 'fy_end')
+            GROUP BY supplier_name, q HAVING n >= 2)
       GROUP BY supplier_name)
 WHERE length(avgs) = 4 AND avgs[1] < avgs[2] AND avgs[2] < avgs[3] AND avgs[3] < avgs[4] AND avgs[4] > 1.15 * avgs[1];
 
--- R12 year-end sale credited in January or never shipped.
+-- R12 sale in the last ~2 weeks of the financial year, credited in the month after year end or never shipped.
 INSERT INTO signals_rules
 SELECT s.entry_number, 'R12', s.customer_name, '',
        concat('invoiced ', toString(s.posting_date),
@@ -223,10 +232,13 @@ SELECT s.entry_number, 'R12', s.customer_name, '',
               if(sh.invoice_no = '' AND s.is_product_sale, ', no shipment', ''))
 FROM sales_docs s
 LEFT JOIN (SELECT customer_name, arrayStringConcat(groupArray(document_number), ' ') AS notes FROM sales_docs
-           WHERE kind = 'credit_note' AND toYYYYMM(posting_date) = 202601 GROUP BY customer_name) cn
+           WHERE kind = 'credit_note'
+             AND toStartOfMonth(posting_date) = toStartOfMonth((SELECT day FROM params WHERE key = 'fy_end') + 1)
+           GROUP BY customer_name) cn
     ON cn.customer_name = s.customer_name
 LEFT JOIN (SELECT DISTINCT invoice_no FROM shipments) sh ON sh.invoice_no = s.document_number
-WHERE s.kind = 'invoice' AND s.posting_date >= '2025-12-15' AND s.posting_date <= '2025-12-31'
+WHERE s.kind = 'invoice' AND s.posting_date >= (SELECT day FROM params WHERE key = 'fy_end') - 16
+  AND s.posting_date <= (SELECT day FROM params WHERE key = 'fy_end')
   AND (cn.customer_name != '' OR (sh.invoice_no = '' AND s.is_product_sale));
 
 -- R12b product sale without any shipment.
@@ -244,12 +256,14 @@ INSERT INTO signals_rules
 WITH cn AS (
     SELECT customer_name, count() AS n_cn, sum(amount) AS credited,
            arrayStringConcat(groupArray(document_number), ' ') AS notes
-    FROM sales_docs WHERE kind = 'credit_note' AND posting_date >= '2026-01-01' GROUP BY customer_name),
+    FROM sales_docs WHERE kind = 'credit_note' AND posting_date > (SELECT day FROM params WHERE key = 'fy_end')
+    GROUP BY customer_name),
 dec AS (
     SELECT d.entry_number AS entry_number, d.customer_name AS customer_name, d.rep_employee_no AS rep,
            d.document_number AS document_number, d.amount AS amount, c.n_cn AS n_cn, c.credited AS credited
     FROM sales_docs d JOIN cn c ON c.customer_name = d.customer_name
-    WHERE d.kind = 'invoice' AND toYYYYMM(d.posting_date) = 202512 AND d.rep_employee_no != ''),
+    WHERE d.kind = 'invoice' AND toStartOfMonth(d.posting_date) = toStartOfMonth((SELECT day FROM params WHERE key = 'fy_end'))
+      AND d.rep_employee_no != ''),
 reps AS (
     SELECT rep, sum(n_cn) AS n, sum(credited) AS credited, count() AS n_sales
     FROM (SELECT DISTINCT rep, customer_name, n_cn, credited FROM dec) GROUP BY rep HAVING n >= 3),
@@ -277,7 +291,7 @@ INSERT INTO signals_rules
 SELECT l.entry_number, 'R15', '', '', concat('debit ', toString(sum(l.debit)), ' to ', any(l.account), ': ', any(l.memo))
 FROM ledger l
 WHERE l.debit > 0 AND match(l.account, 'FIXED ASSET|BUILDINGS|LAND')
-  AND l.source != 'Property' AND l.entry_number != 'GJ-2025-0000001'
+  AND l.source != 'Property' AND NOT has((SELECT names FROM params WHERE key = 'opening_entries'), l.entry_number)
   AND NOT startsWith(l.memo, 'Opening balances')
 GROUP BY l.entry_number;
 
@@ -294,7 +308,8 @@ WHERE (toDayOfMonth(posting_date) >= toDayOfMonth(toLastDayOfMonth(posting_date)
   AND match(account_set, 'REVENUE|AR 001|INVENTORY|FIXED ASSET|BUILDINGS|LAND')
   AND NOT match(memo, '^(Monthly depreciation|Opening balances|Accrual - |Reversal of GJ)');
 
--- R18 supplier payment outside the Tuesday / Thursday payment runs.
+-- R18 supplier payment outside the usual payment-run weekdays (params.payment_weekdays, from the data).
 INSERT INTO signals_rules
+WITH (SELECT nums FROM params WHERE key = 'payment_weekdays') AS runs
 SELECT entry_number, 'R18', supplier_name, '', concat('paid on ', toString(posting_date), ' (weekday ', toString(toDayOfWeek(posting_date)), ')')
-FROM ap_payments WHERE toDayOfWeek(posting_date) NOT IN (2, 4);
+FROM ap_payments WHERE notEmpty(runs) AND NOT has(runs, toFloat64(toDayOfWeek(posting_date)));

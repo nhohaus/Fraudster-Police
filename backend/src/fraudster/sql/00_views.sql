@@ -131,3 +131,77 @@ UNION ALL SELECT entry_number, employee_id, 'claimant' FROM expense_claims WHERE
 UNION ALL SELECT entry_number, employee_id, 'payee' FROM payroll WHERE employee_id != ''
 UNION ALL SELECT s.entry_number, p.person_id, 'sales_rep' FROM sales_docs s
           JOIN people p ON p.employee_no = s.rep_employee_no WHERE s.rep_employee_no != '';
+
+-- Company parameters the rules use, derived from this dataset's own records and ledger (no practice constants:
+-- the Final is a different company with its own year, policies and limits). One row per parameter with where it
+-- came from; `mise run pipeline` prints them. Check them first on a new dataset.
+--   fy_start / fy_end         financial year: from the ledger's first month (the opening balances), 12 months
+--   opening_entries           the opening-balances entry (excluded from anomaly rules)
+--   approval_limits           distinct numeric approval limits of the authority matrix (R04 split purchases)
+--   expense_second_approval   the claim amount from which a second approval is needed (R09b just-under band)
+--   payment_weekdays          weekdays carrying >= 90 % of supplier payments: the payment runs (R18)
+--   authority_payees          payees of wires the tax-filing / loan registers document (R07 / R07c exclusions)
+--   documented_wires          wires a register documents (tax filings, loan statement, rent schedule)
+CREATE OR REPLACE TABLE params (
+    key String, num Float64, nums Array(Float64), day Date, names Array(String), source String
+) ENGINE = MergeTree ORDER BY key;
+
+INSERT INTO params (key, day, source)
+SELECT 'fy_start', toStartOfMonth(min(posting_date)), 'first month of the ledger' FROM entries;
+
+INSERT INTO params (key, day, source)
+SELECT 'fy_end', addMonths(toStartOfMonth(min(posting_date)), 12) - 1, 'fy_start + 12 months - 1 day' FROM entries;
+
+-- An opening entry says so in its memo; failing that, the largest entry (>= 10 lines) on the ledger's first day.
+INSERT INTO params (key, names, source)
+WITH first_day AS (SELECT entry_number, count() AS lines FROM ledger
+                   WHERE posting_date = (SELECT min(posting_date) FROM ledger) GROUP BY entry_number),
+     by_memo AS (SELECT groupUniqArray(entry_number) AS e FROM entries WHERE match(memo, '(?i)opening balance'))
+SELECT 'opening_entries',
+       if(notEmpty(m.e), m.e, if(max(f.lines) >= 10, [argMax(f.entry_number, f.lines)], [])),
+       if(notEmpty(m.e), 'memo mentions opening balances', 'largest entry on the first day')
+FROM first_day f CROSS JOIN by_memo m GROUP BY m.e;
+
+-- Fallback without an authority matrix: typical round amounts (1 significant digit) at the 50/90/99 % quantiles
+-- of supplier invoices.
+INSERT INTO params (key, nums, source)
+WITH (SELECT arraySort(groupUniqArray(toFloat64OrZero(`Approval limit`))) FROM rec_company_authority_matrix
+      WHERE toFloat64OrZero(`Approval limit`) > 0) AS matrix,
+     (SELECT arrayDistinct(arrayMap(x -> round(x / pow(10, floor(log10(x)))) * pow(10, floor(log10(x))),
+                                    arrayFilter(x -> x > 0, quantiles(0.5, 0.9, 0.99)(amount))))
+      FROM ap_invoices WHERE kind = 'invoice') AS by_data
+SELECT 'approval_limits', if(notEmpty(matrix), matrix, by_data),
+       if(notEmpty(matrix), 'authority matrix', 'no authority matrix: invoice amount quantiles');
+
+-- From the expense policy text ("Second approval from USD 500.00"); failing that, the round amount (multiple of
+-- 50) under which claims bunch most: many claims in [0.9 x, x), few in [x, 1.1 x).
+INSERT INTO params (key, num, source)
+WITH (SELECT max(toFloat64OrZero(replaceAll(extract(text,
+          '(?i)second approval (?:from|above|over|at|for amounts? (?:from|above|over)) [A-Z]{0,3} ?([0-9][0-9,]*(?:[.][0-9]+)?)'),
+          ',', ''))) FROM rec_policy_text) AS policy,
+     (SELECT argMax(x, below / (above + 1)) FROM (
+          SELECT x, countIf(c.amount >= 0.9 * x AND c.amount < x) AS below, countIf(c.amount >= x AND c.amount < 1.1 * x) AS above
+          FROM expense_claims c ARRAY JOIN arrayMap(i -> 50. * i, range(2, 201)) AS x
+          WHERE NOT c.is_repayment GROUP BY x HAVING below >= 20)) AS by_data
+SELECT 'expense_second_approval', if(policy > 0, policy, by_data),
+       if(policy > 0, 'expense policy text', 'no policy threshold found: where claims bunch below a round amount');
+
+INSERT INTO params (key, nums, source)
+WITH d AS (SELECT toFloat64(toDayOfWeek(posting_date)) AS wd, toFloat64(count()) AS n FROM ap_payments GROUP BY wd),
+     s AS (SELECT arrayReverseSort(x -> x.2, groupArray((wd, n))) AS days, sum(n) AS total FROM d)
+SELECT 'payment_weekdays',
+       arraySort(arrayMap(x -> x.1, arrayFilter((x, cum) -> cum - x.2 < 0.9 * total, days,
+                                               arrayCumSum(arrayMap(x -> x.2, days))))),
+       'weekdays carrying >= 90 % of supplier payments'
+FROM s;
+
+INSERT INTO params (key, names, source)
+SELECT 'documented_wires', groupUniqArray(e), 'journal entries in the tax filings, loan statement and rent schedule'
+FROM (SELECT `Journal entry` AS e FROM rec_tax_filings UNION ALL SELECT `Journal entry` FROM rec_loan_statement
+      UNION ALL SELECT `Journal entry` FROM rec_rent_schedule) WHERE e != '';
+
+INSERT INTO params (key, names, source)
+SELECT 'authority_payees', groupUniqArray(payee_raw), 'payees of wires the tax filings / loan statement document'
+FROM wire_payments
+WHERE payee_raw != '' AND entry_number IN (SELECT `Journal entry` FROM rec_tax_filings
+                                           UNION ALL SELECT `Journal entry` FROM rec_loan_statement);

@@ -17,3 +17,9 @@ def test_parse_plain_csv():
 def test_table_names():
     assert table_for("company/staff-directory.csv") == "rec_company_staff_directory"
     assert table_for("trial_balance/2025-08.csv") == "rec_trial_balance"
+
+
+def test_html_text_drops_styles_and_tags():
+    from fraudster.load import html_text
+    raw = "<html><style>p{x:1}</style><p>Second approval from <b>USD&nbsp;500.00</b></p>\n<p>Receipt</p></html>"
+    assert html_text(raw) == "Second approval from USD 500.00 Receipt"
