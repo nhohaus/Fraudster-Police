@@ -50,6 +50,17 @@ def run(dataset: str, only: str | None = None, quiet: bool = False) -> dict[str,
     return {t: ch.query(f"SELECT count() FROM {t}").result_rows[0][0] for t in wanted if t in built}
 
 
+def params(dataset: str) -> list[dict]:
+    """The company parameters the rules use (table `params`, see 00_views.sql), with where each came from."""
+    rows = client(dataset).query("SELECT key, num, nums, day, names, source FROM params ORDER BY key").result_rows
+    out = []
+    for key, num, nums, day, names, source in rows:
+        value = (f"{len(names)} entries/names: {', '.join(sorted(names)[:4])}{' ...' if len(names) > 4 else ''}" if names
+                 else ", ".join(f"{x:g}" for x in nums) if nums else f"{num:g}" if num else str(day))
+        out.append({"key": key, "value": value, "source": source})
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("dataset", nargs="?", default=settings().dataset)
@@ -57,6 +68,9 @@ def main() -> None:
     a = ap.parse_args()
     for k, v in run(a.dataset, a.only).items():
         print(f"{k}: {v:,}")
+    print("parameters derived from this dataset (check them on a new company):")
+    for p in params(a.dataset):
+        print(f"  {p['key']}: {p['value']}  ({p['source']})")
 
 
 if __name__ == "__main__":

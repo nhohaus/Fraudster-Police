@@ -6,12 +6,17 @@ Tables created in fraudster_<dataset>:
   rec_<kind>      every CSV record in the zip (all String columns + _path), one table per kind,
                   e.g. rec_company_staff_directory, rec_disclosures, rec_trial_balance
   record_meta     the metadata header block of each CSV record
+  rec_policy_text the plain text of every policy document (records/policy/*.html), for thresholds the
+                  rules derive (e.g. "Second approval from USD 500.00"; see the params table in 00_views.sql)
+Optional records the rules read are created empty when a dataset lacks them (OPTIONAL_RECORDS), so the
+pipeline still runs; the rule that needs them then simply finds nothing.
 
     mise run load                # practice
     DATASET=final mise run load
 """
 
 import csv
+import html
 import io
 import re
 import sys
@@ -101,6 +106,34 @@ def table_for(rel_path: str) -> str:
     return "rec_" + re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
 
 
+# Records the SQL reads but a dataset may not have: table -> columns the rules use.
+OPTIONAL_RECORDS = {
+    "rec_delegations": ["To", "Valid from", "Valid to"],
+    "rec_disclosures": ["Supplier ID", "Filed on", "Employee", "Nature", "Supplier"],
+    "rec_opening_items": ["Document", "Type"],
+    "rec_rent_schedule": ["Journal entry"],
+    "rec_tax_filings": ["Journal entry", "Tax authority"],
+    "rec_loan_statement": ["Journal entry"],
+}
+
+
+def html_text(raw: str) -> str:
+    """Visible text of an HTML record: no styles or scripts, tags removed, whitespace collapsed."""
+    raw = re.sub(r"<(style|script)\b.*?</\1>", " ", raw, flags=re.DOTALL | re.IGNORECASE)
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", raw))).strip()
+
+
+def load_policies(dataset: str, root: Path) -> int:
+    ch = client(dataset)
+    ch.command("DROP TABLE IF EXISTS rec_policy_text")
+    ch.command("CREATE TABLE rec_policy_text (_path String, text String) ENGINE = MergeTree ORDER BY _path")
+    rows = [[p.relative_to(root).as_posix(), html_text(p.read_text(encoding="utf-8", errors="replace"))]
+            for p in sorted(root.glob("policy/*.htm*"))]
+    if rows:
+        ch.insert("rec_policy_text", rows, column_names=["_path", "text"])
+    return len(rows)
+
+
 def load_records(dataset: str, root: Path) -> dict[str, int]:
     ch = client(dataset)
     grouped: dict[str, list[tuple[str, dict, list[str], list[list[str]]]]] = {}
@@ -129,6 +162,14 @@ def load_records(dataset: str, root: Path) -> dict[str, int]:
         if data:
             ch.insert(name, data, column_names=cols)
         counts[name] = len(data)
+
+    for name, cols in OPTIONAL_RECORDS.items():
+        if name not in grouped:
+            ch.command(f"DROP TABLE IF EXISTS `{name}`")
+            ch.command(f"CREATE TABLE `{name}` (`_path` String, {', '.join(f'`{c}` String' for c in cols)}) "
+                       "ENGINE = MergeTree ORDER BY _path")
+            counts[name] = 0
+    counts["rec_policy_text"] = load_policies(dataset, root)
 
     ch.command("DROP TABLE IF EXISTS record_meta")
     ch.command("CREATE TABLE record_meta (path String, table String, meta String) ENGINE = MergeTree ORDER BY path")

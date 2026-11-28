@@ -37,6 +37,27 @@ KNOWN_SOURCES = ("Accounts Payable", "Cash Disbursements", "Sales", "Cash Receip
                  "Inventory", "General", "Bank", "Treasury", "Property")
 RECORDS = ("rec_company_staff_directory", "rec_company_supplier_list", "rec_company_customer_list",
            "rec_company_authority_matrix", "rec_delegations", "rec_disclosures", "rec_opening_items")
+# Optional records: rules still run without them (load.py creates them empty), but lose an exclusion or a source.
+OPTIONAL = {"rec_tax_filings": "tax payees excluded from R07 by register",
+            "rec_loan_statement": "lender payments excluded from R07 by register",
+            "rec_rent_schedule": "rent wires excluded from R07 / R07c",
+            "rec_policy_text": "expense second-approval threshold read from the policy (R09b)"}
+
+# Memo wording that a rule or look-alike filter keys on, but that no coverage check above sees: if the Final words
+# it differently the rule silently finds nothing. Zero matches is a warning to look at the memos, not a failure
+# (a company may simply have no voids). name: (SQL count over entries, what stops working).
+SILENT = {
+    "Void duplicate / correction of keying error": (
+        "countIf(match(memo, '^(Void duplicate entry|Correction of keying error) - '))", "look-alike hints for R02"),
+    "Repayment of overclaimed expenses": ("countIf(startsWith(memo, 'Repayment of overclaimed'))", "look-alike hints for R09"),
+    "Refund of duplicate payment (receipts)": ("countIf(match(memo, '^Refund - .+ duplicate'))", "look-alike hints, R13"),
+    "Accrual / Reversal of GJ-...": ("countIf(match(memo, '^(Accrual - |Reversal of GJ)'))", "verified reversals, R17 filter"),
+    "Monthly depreciation": ("countIf(startsWith(memo, 'Monthly depreciation'))", "R17 filter"),
+    "Stock count adjustment": ("countIf(source = 'Inventory' AND startsWith(memo, 'Stock count adjustment'))", "R16"),
+    "Cost of goods sold relief (shipments)": (
+        "countIf(source = 'Inventory' AND startsWith(memo, 'Cost of goods sold relief'))", "shipments: R12 / R12b"),
+    "Opening balances": ("countIf(match(memo, '(?i)opening balance'))", "opening entry excluded from anomalies"),
+}
 
 
 def report(dataset: str) -> list[str]:
@@ -70,6 +91,22 @@ def report(dataset: str) -> list[str]:
         print(f"  {'OK ' if n else 'FIX'} {t:<34} {n:>7,} rows")
         if not n:
             bad.append(t)
+    print("\nOptional records:")
+    for t, what in OPTIONAL.items():
+        n = query_dicts(dataset, f"SELECT count() AS n FROM {t}")[0]["n"] if t in tables else 0
+        print(f"  {'OK  ' if n else 'WARN'} {t:<34} {n:>7,} rows   {'' if n else 'missing: ' + what}")
+    print("\nMemo wording rules key on (0 = check the memos):")
+    counts = query_dicts(dataset, "SELECT " + ", ".join(f"{q} AS c{i}" for i, (q, _) in enumerate(SILENT.values()))
+                         + " FROM entries")[0]
+    for i, (name, (_, what)) in enumerate(SILENT.items()):
+        n = counts[f"c{i}"]
+        print(f"  {'OK  ' if n else 'WARN'} {name:<46} {n:>7,}   {'' if n else 'nothing matches: ' + what}")
+    if "params" in tables:
+        print("\nParameters derived from this dataset (WARN = a fallback was used, check the value):")
+        for r in query_dicts(dataset, "SELECT key, source, num, length(nums) + length(names) AS k, day FROM params ORDER BY key"):
+            fallback = r["source"].startswith("no ")
+            empty = not (r["num"] or r["k"] or str(r["day"]) > "1970-01-01")
+            print(f"  {'WARN' if fallback or empty else 'OK  '} {r['key']:<26} {r['source']}{' (EMPTY)' if empty else ''}")
     return bad
 
 

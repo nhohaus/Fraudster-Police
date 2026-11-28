@@ -9,7 +9,7 @@ CREATE OR REPLACE TABLE signals_anomalies (
 INSERT INTO signals_anomalies
 SELECT entry_number, 'A01', '', '', concat(source, ': ', account_set, ' (', toString(n), 'x)')
 FROM (SELECT *, count() OVER (PARTITION BY source, account_set) AS n FROM entries)
-WHERE n <= 2 AND entry_number != 'GJ-2025-0000001';
+WHERE n <= 2 AND NOT has((SELECT names FROM params WHERE key = 'opening_entries'), entry_number);
 
 -- A02 posting in a source the person almost never uses (<= 3 entries, < 2% of their own work).
 INSERT INTO signals_anomalies
@@ -21,7 +21,7 @@ WHERE n <= 3 AND total >= 50 AND n / total < 0.02;
 -- A03 round amount (>= 1,000, whole thousands) in a manual journal.
 INSERT INTO signals_anomalies
 SELECT entry_number, 'A03', '', '', concat('round ', toString(amount), ': ', memo)
-FROM manual_journals WHERE amount >= 1000 AND amount % 1000 = 0 AND entry_number != 'GJ-2025-0000001';
+FROM manual_journals WHERE amount >= 1000 AND amount % 1000 = 0 AND NOT has((SELECT names FROM params WHERE key = 'opening_entries'), entry_number);
 
 -- A04 weekend posting by a person.
 INSERT INTO signals_anomalies
@@ -62,7 +62,7 @@ SELECT DISTINCT j.entry_number, 'A07', '', '',
 FROM hot h
 JOIN ledger l ON replaceRegexpOne(l.account, '^Source account ', '') = h.acct AND toStartOfMonth(l.posting_date) = h.mon
 JOIN manual_journals j ON j.entry_number = l.entry_number
-WHERE h.moved > 3 * h.typical AND h.typical > 0 AND j.entry_number != 'GJ-2025-0000001';
+WHERE h.moved > 3 * h.typical AND h.typical > 0 AND NOT has((SELECT names FROM params WHERE key = 'opening_entries'), j.entry_number);
 
 -- All signals together.
 CREATE OR REPLACE TABLE signals ENGINE = MergeTree ORDER BY (rule, entry_number) AS
