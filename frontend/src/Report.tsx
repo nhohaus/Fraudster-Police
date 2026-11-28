@@ -26,10 +26,14 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
   const [target, setTarget] = useState(6)
   const [budget, setBudget] = useState(run?.unit_budget || 30)
   const [budgetEdited, setBudgetEdited] = useState(false)
+  const [dataset, setDataset] = useState('practice')
+  const [noLimit, setNoLimit] = useState(false)
+  const NO_LIMIT = 400
   const UNITS_PER_PERSON = 5
 
   useEffect(() => {  // Practice has 6 people to find, the Final 20
     get<{ dataset: string }>('/api/health').then(h => {
+      setDataset(h.dataset)
       const t = h.dataset === 'final' ? 20 : 6
       setTarget(t)
       if (!run?.unit_budget) setBudget(t * UNITS_PER_PERSON)
@@ -56,9 +60,10 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
   }
 
   async function start() {
-    if (!confirm(`Start a full investigation in "${run?.name ?? 'Baseline'}"?\n\nIt works through the leads until it has ${target} people to suggest, or has used ${budget} run units (entries the team already has cost no real units). It never sends an accusation.`)) return
+    const units = noLimit ? NO_LIMIT : budget
+    if (!confirm(`Start a full investigation in "${run?.name ?? 'Baseline'}"?\n\nIt works through the leads until it has ${target} people to suggest${noLimit ? ' (no unit limit)' : `, or has used ${units} run units`}. Entries the team already has cost no real units. It never sends an accusation.`)) return
     setErr('')
-    try { setJob((await post<Job>(`/api/runs/${runId}/investigate`, { target, budget }))) } catch (e) { setErr(String(e)) }
+    try { setJob((await post<Job>(`/api/runs/${runId}/investigate`, { target, budget: units }))) } catch (e) { setErr(String(e)) }
   }
 
   const p = job.progress
@@ -88,8 +93,9 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
           </div>
           <div className="start-controls">
             <label>People to find<input className="search" inputMode="numeric" value={target} onChange={e => changeTarget(Number(e.target.value.replace(/\D/g, '')) || 0)} /></label>
-            <label>Unit budget<input className="search" inputMode="numeric" value={budget} onChange={e => { setBudgetEdited(true); setBudget(Number(e.target.value.replace(/\D/g, '')) || 0) }} /></label>
-            <button className="btn primary big" onClick={start} disabled={!budget || !target}>Start investigation</button>
+            <label>Unit budget<input className="search" inputMode="numeric" value={noLimit ? '∞' : budget} disabled={noLimit} onChange={e => { setBudgetEdited(true); setBudget(Number(e.target.value.replace(/\D/g, '')) || 0) }} /></label>
+            {dataset === 'practice' && <label className="nolimit" title="Practice units don't count for judging"><input type="checkbox" checked={noLimit} onChange={e => setNoLimit(e.target.checked)} /> No unit limit</label>}
+            <button className="btn primary big" onClick={start} disabled={(!budget && !noLimit) || !target}>Start investigation</button>
           </div>
         </div>
       )}

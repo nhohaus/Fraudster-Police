@@ -20,3 +20,12 @@ def test_same_person_equal_confidence_merges_without_crash(monkeypatch):
 def test_no_money_link_goes_to_review():
     verdict, reason = autorun._verdict(_lead("Bob", "p-2", 0.95, money=False)["assessment"])
     assert verdict == "review" and "money" in reason
+
+
+def test_hard_bank_change_by_the_person_counts_as_money_link():
+    a = _lead("Cal", "p-9", 0.95, money=False)["assessment"]
+    a["hard_links"] = [{"link_type": "BANK_DETAILS_CHANGED_BY", "strength": "hard",
+                        "person_hint": "Cal (p-9)", "detail": "supplier bank -> ACCT-1"}]
+    assert autorun._verdict(a)[0] == "suggested"
+    a["hard_links"][0]["person_hint"] = "Someone Else (p-1)"
+    assert autorun._verdict(a)[0] == "review"

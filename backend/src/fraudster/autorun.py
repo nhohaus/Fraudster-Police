@@ -186,8 +186,30 @@ def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
     return result
 
 
+# Hard links that tie money to the person who acted (practice lessons: an account in their name or household,
+# a registry owner who is them or household, a record or bank change created by them, a claim above its receipts).
+MONEY_LINKS = {"BANK_DETAILS_CHANGED_BY", "RECORD_CREATED_BY", "ACCOUNT_FIRST_PAID_FOR_OTHER", "HOLDER_IS_OTHER_STAFF",
+               "HOLDER_IS_HOUSEHOLD", "HOLDER_AT_STAFF_ADDRESS", "OWNER_IS_STAFF", "OWNER_IS_HOUSEHOLD",
+               "CLAIM_EXCEEDS_RECEIPT", "SUPPLIER_BANK_CHANGED"}
+
+
+def _hard_money_link(a: dict) -> dict | None:
+    """A hard document link naming the responsible person, if the extractor found one."""
+    pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
+    for link in a.get("hard_links") or []:
+        hint = link.get("person_hint") or ""
+        if link.get("strength") == "hard" and link.get("link_type") in MONEY_LINKS and (
+                (pid and pid in hint) or (name and name in hint)):
+            return link
+    return None
+
+
 def _verdict(a: dict) -> tuple[str, str]:
     met = [k for k in ("knowledge", "benefit", "concealment") if (a.get(k) or {}).get("met")]
+    link = _hard_money_link(a)
+    if link and "benefit" not in met:
+        met.append("benefit")  # the document link counts as the money link even if the AI judged it unproven
+        a["money_link_from_document"] = f"{link['link_type']}: {link['detail']}"
     if a.get("recommendation") == "drop" or not a.get("responsible_name"):
         return "dismissed", a.get("reasoning", "")[:300] or "no responsible person found"
     if not a.get("responsible_person_id"):
@@ -341,3 +363,18 @@ def cases(dataset: str, run_id: str) -> list[dict]:
         r["assessment"] = json.loads(r["assessment"])
         r["title"] = titles.get(r["person_id"], "")
     return rows
+
+
+def reconclude(dataset: str, run_id: str) -> dict:
+    """Re-sort the latest investigation's saved lead results with the current rules (free: no requests, no AI)."""
+    j = status(dataset, run_id)
+    if j.get("status") in ("none", "running"):
+        return j
+    counts = _conclude(dataset, run_id, j["job_id"], _saved_results(dataset, j["job_id"]))
+    p = j["progress"]
+    p.update(counts)
+    client(dataset).insert("run_jobs", [[run_id, j["job_id"], j["status"], j["phase"], json.dumps(j["params"]), json.dumps(p),
+                                         j["started_at"], _now(), j.get("error", "")]],
+                           column_names=["run_id", "job_id", "status", "phase", "params", "progress", "started_at",
+                                         "updated_at", "error"])
+    return status(dataset, run_id)
