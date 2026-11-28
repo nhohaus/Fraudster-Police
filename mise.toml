@@ -76,3 +76,7 @@ run = "deploy/deploy.sh"
 [tasks."load:cloud"]
 description = "Load the dataset into ClickHouse Cloud (uses CLICKHOUSE_URL from .env)"
 run = "uv run --project backend python -m fraudster.load ${DATASET:-practice}"
+
+[tasks.pipeline]
+description = "Run the detection pipeline (parsing, rules, anomalies, scoring) in ClickHouse. Free."
+run = "uv run --project backend python -m fraudster.pipeline ${DATASET:-practice}"
