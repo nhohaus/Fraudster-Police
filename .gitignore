@@ -7,8 +7,9 @@
 data/*/
 !data/openapi.json
 
-# metered API responses + documents (shared via cache sync, never committed)
-cache/
+# metered PBC responses (cache/*/pbc, spend.jsonl) ARE committed so the team never pays twice;
+# document files are free to re-download
+cache/*/docs/
 
 # tooling
 .venv/

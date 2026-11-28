@@ -28,8 +28,7 @@ def download(dataset: str) -> None:
             with client.stream("GET", url) as r:
                 r.raise_for_status()
                 with open(target, "wb") as f:
-                    for chunk in r.iter_bytes():
-                        f.write(chunk)
+                    f.writelines(r.iter_bytes())
 
     with gzip.open(files["ledger"], "rb") as src, open(out / "ledger.csv", "wb") as dst:
         shutil.copyfileobj(src, dst)
