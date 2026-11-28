@@ -625,3 +625,4 @@ table.simple td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .acc-body { display: grid; gap: 4px; padding-top: 6px; border-top: 1px dashed var(--line); }
 @media (max-width: 860px) { .acc-top .pills.gate { justify-content: flex-start; } }
 @media (max-width: 600px) { .nav { flex-wrap: wrap; } .nav button { padding: 5px 7px; } }
+.tag.scheme-books { background: var(--accent-soft); color: var(--accent); margin: 0 6px 0 0; } .tag.scheme-money { background: var(--high-soft); color: var(--high); margin: 0 6px 0 0; } .scheme { margin: 0; } .docchip.rec { text-decoration: none; border-style: dashed; }

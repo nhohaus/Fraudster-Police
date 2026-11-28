@@ -85,7 +85,9 @@ def _gates(dataset: str, person_ids: list[str]) -> dict[str, dict]:
         out[r["person_id"]] = {
             "run_id": r["run_id"], "case_id": r["case_id"], "verdict": r["verdict"], "reason": r["reason"],
             "acted": bool((a.get("knowledge") or {}).get("met")),
-            "money": bool((a.get("benefit") or {}).get("met") or a.get("money_link_from_document")),
+            "scheme_kind": a.get("scheme_kind") or t.get("scheme_kind") or "",
+            "money": bool((a.get("motive") or {}).get("met")) if (a.get("scheme_kind") or t.get("scheme_kind")) == "books_misstated"
+            else bool((a.get("benefit") or {}).get("met") or a.get("money_link_from_document")),
             "trial": t.get("conclusion") or None, "trial_reason": t.get("reason") or "",
             "refuted": sum(1 for x in defense if x.get("ruled_out")), "tested": len(defense) if t else None,
         }

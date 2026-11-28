@@ -1,17 +1,23 @@
-import { type Doc, type Flow, type Gate, type NextStep, type PersonRole, type StoryEvent, type Strength, type Trial, docsFor, roleInfo } from './caseInsights'
+import { isRecord, recordUrl, type Doc, type Flow, type Gate, type NextStep, type PersonRole, type StoryEvent, type Strength, type Trial, docsFor, roleInfo } from './caseInsights'
 import { money } from './format'
 
 type OpenDoc = (d: Doc) => void
 type OpenEntry = (tx: string) => void
 
 export const pretty = (k = '') => (k ? k.replace(/_/g, ' ').replace(/^./, m => m.toUpperCase()) : '')
-export const kindIcon = (k = '') => (k.includes('bank') || k.includes('payment') || k.includes('wire') ? '€' : k.includes('history') || k.includes('change') ? '↺'
+export const kindIcon = (k = '') => (k === 'company_record' ? '🏢' : k.includes('bank') || k.includes('payment') || k.includes('wire') ? '€' : k.includes('history') || k.includes('change') ? '↺'
   : k.includes('registry') || k.includes('holder') || k.includes('personnel') || k.includes('payee') ? '👤' : '📄')
 
 export function DocChips({ docs, onDoc }: { docs: Doc[]; onDoc: OpenDoc }) {
   if (!docs.length) return null
-  return <div className="docchips">{docs.map(d => <button key={d.document_id} className="docchip" onClick={() => onDoc(d)} title={d.document_id}>
+  return <div className="docchips">{docs.map(d => isRecord(d.document_id) ? <RecordChip key={d.document_id} id={d.document_id} />
+    : <button key={d.document_id} className="docchip" onClick={() => onDoc(d)} title={d.document_id}>
     <span>{kindIcon(d.kind)}</span>{pretty(d.kind) || d.filename}</button>)}</div>
+}
+
+/** A company record (policy, disclosures, covenant certificate...) cited as evidence: opens the original file. */
+export function RecordChip({ id }: { id: string }) {
+  return <a className="docchip rec" href={recordUrl(id)} target="_blank" rel="noreferrer" title="company record">🏢 {id.slice(4)}</a>
 }
 
 const levelLabel = { strong: 'Strong evidence', moderate: 'Partial evidence', thin: 'Thin evidence' }
@@ -92,7 +98,7 @@ export function Roles({ people }: { people: PersonRole[] }) {
   )
 }
 
-const aspectLabel: Record<string, string> = { act: 'The act', money: 'The money', intent: 'The intent', other: 'Other' }
+const aspectLabel: Record<string, string> = { act: 'The act', money: 'The money', motive: 'The motive', intent: 'The intent', other: 'Other' }
 const statusLabel: Record<string, string> = { contradicted: 'contradicted by documents', unsupported: 'nothing supports it' }
 
 export function ForAndAgainst({ t, idx, onDoc, onEntry }: { t: Trial; idx: Record<string, Doc>; onDoc: OpenDoc; onEntry: OpenEntry }) {
@@ -141,7 +147,7 @@ export function GatePills({ g }: { g: Gate }) {
   return (
     <div className="pills gate">
       <span className={`pill ${g.acted ? 'yes' : 'no'}`}>{g.acted ? '✓' : '✕'} Acted</span>
-      <span className={`pill ${g.money ? 'yes' : 'no'}`}>{g.money ? '✓' : '✕'} Money tied to them</span>
+      <span className={`pill ${g.money ? 'yes' : 'no'}`}>{g.money ? '✓' : '✕'} {g.books ? 'Motive' : 'Money tied to them'}</span>
       {g.tested != null && <span className={`pill ${g.refuted === g.tested ? 'yes' : 'no'}`}>{g.refuted === g.tested ? '✓' : '✕'} Innocent explanations refuted {g.refuted}/{g.tested}</span>}
     </div>
   )
@@ -160,6 +166,7 @@ export function Claim({ text, docs, ruleParsed, onDoc }: { text: string; docs: D
         <span className="muted">{pretty(q.d.kind) || q.d.filename}:</span> {q.line}</button>)}
       {text && <span className={`src-tag ${parsed ? 'rule' : 'ai'}`} title={parsed ? 'a rule parsed this from the records (hard link)' : 'read by the AI from the documents: check the line'}>{parsed ? 'rule-parsed' : 'AI-read'}</span>}
       <div className="docchips">{docs.map(d => {
+        if (isRecord(d.document_id)) return <RecordChip key={d.document_id} id={d.document_id} />
         const line = (d.shows ?? [])[0]?.statement
         return <button key={d.document_id} className={`docchip ${ruleParsed.has(d.document_id) ? 'rule' : ''}`} onClick={() => onDoc(d, text)} title={line || d.document_id}>
           <span>{kindIcon(d.kind)}</span>{pretty(d.kind) || d.filename}</button>
