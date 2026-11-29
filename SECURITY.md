@@ -23,9 +23,10 @@ Scanned continuously with [Aikido](https://app.aikido.dev). Summary of what prot
 A fresh scan closed five earlier findings (pinned CI actions, non-root container, no persisted git credentials, among others).
 What the dashboard still lists, and where it stands:
 
-- **Fixed in code, waiting for an Aikido "Retest":** the AI-scan findings (authentication, HTML evidence as XSS, CSRF,
-  resource use, path traversal) were last detected before the fixes described above went in; the regular scan does not
-  re-run them. Regression tests are in `backend/tests/test_security.py`.
+- **Fixed in code, waiting for an Aikido "Retest":** the two high AI-scan findings (authentication when `APP_PASSWORD` is empty, HTML evidence
+  as XSS) were last detected before the fixes described above went in; the regular scan does not re-run them. The other
+  AI-scan findings (CSRF, resource use, path traversal and similar) are addressed by the measures above but not yet re-checked
+  one by one. Regression tests are in `backend/tests/test_security.py`.
 - **`pdfjs-dist` 4.10.38 (high, new):** a crafted PDF could inject CSS or stall the viewer. We only render PDFs from the
   challenge organisers' API, inside the document viewer. The fix is a major upgrade (to 6.x) and is open.
 - **File read findings (medium):** `pbc_client.py` writes its own spend log at a configured path, and `app.py` serves
