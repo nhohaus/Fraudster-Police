@@ -17,6 +17,20 @@ A company with a million ledger lines hides a handful of people who cooked the b
 costs a metered unit, wrong accusations count against you, and the clerk whose name is on the entry is usually
 innocent. So the job is: find the right people, prove it from the records, and spend as little as possible.
 
+## Our approach in four ideas
+
+1. **Documents convict, the ledger only points.** Ledger patterns tell us where to look. Nobody is suggested until a
+   document shows the person acted *and* ties the money to them. This is what keeps innocent clerks and approvers out.
+2. **A trial for every case.** Prosecution, defence and judge are separate Gemini calls. The defence has to be beaten
+   before a name reaches the auditor, which filters out planted decoys.
+3. **One or two units per suspicion.** The tool picks the single entry most likely to settle a lead, reads it with
+   rules first (free, exact) and AI second, and never pays for the same entry twice.
+4. **The auditor stays in charge.** Every conclusion links back to its entries and documents, the case can be
+   questioned by chat or voice, and two different people are needed to send an accusation.
+
+Built with **Google Gemini**, **ClickHouse Cloud**, **Gradium**, **Aikido** and **Google Cloud Run**
+([details below](#partner-technologies)).
+
 ## How it works
 
 ```
