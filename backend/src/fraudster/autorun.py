@@ -632,6 +632,11 @@ def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
         history.append(_seen(assessment))
     if not assessment.get("stopped_nobody") and _stop_if_nobody(assessment, history):
         job.event(f"{name}: {assessment['stopped_nobody']}")
+    try:
+        _annotate(job.dataset, [{"assessment": assessment}])
+        assessment, spent = _profile(job, client_, lead, assessment, spent)
+    except Exception as e:  # noqa: BLE001 - a bonus: never lose the lead over it
+        job.event(f"{name}: personnel file step skipped ({str(e)[:120]})")
     assessment, spent = _try(job, client_, lead, assessment, spent)
     try:
         assessment, spent = _extras(job, client_, lead, assessment, spent)
@@ -739,6 +744,61 @@ def _extras(job: Job, client_: PbcClient, lead: dict, a: dict, spent: int) -> tu
             b["trial"] = trial.run(job.dataset, job.run_id, lead, b, rounds=int((a.get("trial") or {}).get("rounds") or 0) + 1)
         _try_co(job, lead, b)
     job.event(f"{name}: after {len(got)} extra documents -> {b.get('summary', '')}")
+    return b, spent
+
+
+def _profile_entry(dataset: str, pid: str) -> str | None:
+    """One payslip of this person (the latest): its documents carry the personnel file (home address, household,
+    payroll account), which is what ties a payee's address or account holder to them."""
+    try:
+        rows = query_dicts(dataset, """SELECT entry_number FROM payroll WHERE employee_id = {p:String}
+                                       ORDER BY posting_date DESC LIMIT 1""", {"p": pid})
+    except Exception:  # noqa: BLE001 - pipeline not run / test stub
+        return None
+    return rows[0]["entry_number"] if rows else None
+
+
+def _profile_known(dataset: str, pid: str) -> bool:
+    try:
+        return bool(query_dicts(dataset, "SELECT 1 FROM staff_households WHERE person_id = {p:String} LIMIT 1", {"p": pid}))
+    except Exception:  # noqa: BLE001 - table not there yet
+        return False
+
+
+def _profile(job: Job, client_: PbcClient, lead: dict, a: dict, spent: int) -> tuple[dict, int]:
+    """A document shows the named person acting (onboarded the supplier, requested and accepted the goods, changed
+    bank details...) but nothing ties the money to them, and we have never seen their personnel file: request one
+    of their payslips (1 unit, once per person). The file's home address and household let the rule-based links
+    compare the paid account's holder and address with them, which settles the case either way."""
+    pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
+    if not pid or a.get("stopped_nobody") or a.get("scheme_kind") == "books_misstated" or job.stop_requested():
+        return a, spent
+    if not any(x.get("link_type") in ACTOR_LINKS and _names(x, pid, name) for x in _links(a)):
+        return a, spent
+    if _hard_money_link(a) is not None or _profile_known(job.dataset, pid):
+        return a, spent
+    tx = _profile_entry(job.dataset, pid)
+    if not tx or job.cap_reached:
+        return a, spent
+    lname = lead["lead_name"]
+    job.event(f"{lname}: requesting {tx}, a payslip of {name}, for their personnel file (home address, household)")
+    if not _request(job, client_, tx):
+        return a, spent
+    spent += 1
+    _read(job, lname, tx)
+    held = runs.requested(job.dataset, job.run_id)
+    cited = [e for e in dict.fromkeys([*(a.get("transaction_ids") or []), *lead.get("entries", [])]) if e in held][:12]
+    for e in [tx, *cited]:  # the payslip first (it records the file), then the case's entries computed before it
+        try:
+            hard_links.extract(job.dataset, e, refresh=True)
+        except Exception as e2:  # noqa: BLE001
+            job.event(f"{lname}: links of {e} not refreshed ({str(e2)[:80]})")
+    with _step(job, f"{lname}: assessing with the personnel file of {name}"):
+        b = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], lname,
+                                {*lead.get("entries", []), *(a.get("transaction_ids") or [])},
+                                pattern=_pattern_context(job.dataset, lead))
+    b["profile_entry"] = tx
+    job.event(f"{lname}: with the personnel file of {name} -> {b.get('summary', '')}")
     return b, spent
 
 

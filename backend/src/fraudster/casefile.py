@@ -47,6 +47,13 @@ def _why_flagged(dataset: str, lead_type: str, lead_id: str) -> list[dict]:
 
 
 
+# Document links that show the person's own act or tie the money to them: held entries of the same counterparty
+# carrying one belong to the same scheme.
+SCHEME_LINKS = {"REQUESTED_AND_ACCEPTED", "HOLDER_AT_STAFF_ADDRESS", "HOLDER_IS_HOUSEHOLD", "HOLDER_IS_OTHER_STAFF",
+                "OWNER_IS_STAFF", "OWNER_IS_HOUSEHOLD", "PAYEE_IDENTITY_MISMATCH", "DIVERTED_TO_OTHER_HOLDER",
+                "HOLD_RELEASED_BY", "APPROVAL_SET_BY_OTHER", "BANK_DETAILS_CHANGED_BY"}
+
+
 def scheme_entries(dataset: str, person_id: str, seeds: list[str], cap: int = 100) -> tuple[list[str], str]:
     """The seeds plus their sibling entries of the same scheme, from the free ledger only (no units):
     wires to the same payee by the same preparer, every payslip of the same (other) employee record, the person's own
@@ -80,6 +87,14 @@ def scheme_entries(dataset: str, person_id: str, seeds: list[str], cap: int = 10
             WHERE s.rule IN ('R02', 'R02b') AND s.counterparty != '' AND s.counterparty IN (
                 SELECT counterparty FROM signals_rules WHERE rule IN ('R02', 'R02b') AND entry_number IN {s:Array(String)})
             ORDER BY e""", p)]
+        from . import hard_links
+        extra["held entries of the same counterparty whose documents show this person's act"] = [r["e"] for r in query_dicts(
+            dataset, f"""
+            SELECT DISTINCT h.transaction_id AS e FROM {hard_links.current_sql()} h
+            JOIN entry_counterparty c ON c.entry_number = h.transaction_id
+            WHERE position(h.person_hint, {{p:String}}) > 0 AND h.link_type IN {{k:Array(String)}}
+              AND c.counterparty IN (SELECT counterparty FROM entry_counterparty WHERE entry_number IN {{s:Array(String)}})
+            ORDER BY e""", {**p, "k": sorted(SCHEME_LINKS)})]
     except Exception as e:  # noqa: BLE001 - the case page must never fail on this
         print(f"[casefile] sibling entries unavailable: {e}")
         return seeds, ""
