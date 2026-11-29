@@ -34,16 +34,22 @@ def gemini() -> genai.Client:
 
 
 TIMEOUT_MS = 150_000   # one Gemini call; a hung call must not block a worker for ever
-RETRIES = 3            # our retries only (the SDK's own hidden retries are switched off): worst case ~8 min
+MAX_TIMEOUT_MS = 300_000  # after a deadline / timeout the next attempt gets 1.6x the time, up to this
+RETRIES = 3            # our retries only (the SDK's own hidden retries are switched off): worst case ~10 min
 
 
 def call(model: str, contents, config: types.GenerateContentConfig):
     """generate_content with retries and backoff on rate limits, overload, timeouts and dropped connections."""
+    timeout = TIMEOUT_MS
     for attempt in range(RETRIES):
         try:
-            return gemini().models.generate_content(model=model, contents=contents, config=config)
+            cfg = config if timeout == TIMEOUT_MS else config.model_copy(update={"http_options": types.HttpOptions(
+                timeout=timeout, retry_options=types.HttpRetryOptions(attempts=1))})
+            return gemini().models.generate_content(model=model, contents=contents, config=cfg)
         except Exception as e:
             text = f"{type(e).__name__} {e}".lower()
+            if any(k in text for k in ("504", "deadline", "timeout", "timed out")):
+                timeout = min(MAX_TIMEOUT_MS, int(timeout * 1.6))  # a long call: give the next attempt more time
             transient = any(k in text for k in ("429", "resource_exhausted", "rate", "quota", "503", "500", "502", "504",
                                                  "unavailable", "overloaded", "deadline", "timeout", "timed out",
                                                  "connection", "reset", "closed", "internal"))
