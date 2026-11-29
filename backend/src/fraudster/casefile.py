@@ -46,6 +46,63 @@ def _why_flagged(dataset: str, lead_type: str, lead_id: str) -> list[dict]:
         GROUP BY ALL HAVING c.weight > 0 ORDER BY c.weight DESC, hits DESC LIMIT 6""", {"i": lead_id})
 
 
+
+def scheme_entries(dataset: str, person_id: str, seeds: list[str], cap: int = 100) -> tuple[list[str], str]:
+    """The seeds plus their sibling entries of the same scheme, from the free ledger only (no units):
+    wires to the same payee by the same preparer, every payslip of the same (other) employee record, the person's own
+    expense claims a rule flags, and the duplicated invoices of the same supplier. An accusation counts when at least
+    one cited entry is part of what the person did, so the whole scheme is cited, not one sample entry.
+    Returns (entries, note for the reasoning). Never raises: on any error the seeds are returned unchanged."""
+    seeds = list(dict.fromkeys(seeds))
+    if not seeds:
+        return seeds, ""
+    extra: dict[str, list[str]] = {}
+    try:
+        p = {"s": seeds, "p": person_id}
+        extra["wires to the same payee by the same preparer"] = [r["e"] for r in query_dicts(dataset, """
+            SELECT w.entry_number AS e FROM wire_payments w
+            WHERE (w.payee_raw, w.preparer_id) IN (SELECT payee_raw, preparer_id FROM wire_payments
+                                                   WHERE entry_number IN {s:Array(String)} AND payee_raw != '')
+            ORDER BY w.posting_date""", p)]
+        extra["payslips of the same employee record"] = [r["e"] for r in query_dicts(dataset, """
+            SELECT y.entry_number AS e FROM payroll y
+            WHERE y.employee_id IN (SELECT employee_id FROM payroll WHERE entry_number IN {s:Array(String)}
+                                    AND employee_id != {p:String} AND employee_id != '')
+            ORDER BY y.posting_date""", p)]
+        extra["the person's own flagged expense claims"] = [r["e"] for r in query_dicts(dataset, """
+            SELECT DISTINCT c.entry_number AS e FROM expense_claims c
+            JOIN signals_rules s ON s.entry_number = c.entry_number AND s.rule LIKE 'R09%'
+            WHERE c.employee_id = {p:String} AND {p:String} IN (SELECT employee_id FROM expense_claims
+                                                               WHERE entry_number IN {s:Array(String)})
+            ORDER BY e""", p)]
+        extra["duplicated invoices of the same supplier"] = [r["e"] for r in query_dicts(dataset, """
+            SELECT DISTINCT s.entry_number AS e FROM signals_rules s
+            WHERE s.rule IN ('R02', 'R02b') AND s.counterparty != '' AND s.counterparty IN (
+                SELECT counterparty FROM signals_rules WHERE rule IN ('R02', 'R02b') AND entry_number IN {s:Array(String)})
+            ORDER BY e""", p)]
+    except Exception as e:  # noqa: BLE001 - the case page must never fail on this
+        print(f"[casefile] sibling entries unavailable: {e}")
+        return seeds, ""
+    out, notes = list(seeds), []
+    for label, found in extra.items():
+        new = [e for e in found if e and e not in out][: max(0, cap - len(out))]
+        if new:
+            out += new
+            notes.append(f"{len(new)} {label}")
+    note = (" Further ledger entries of the same scheme are cited (" + "; ".join(notes) + ").") if notes else ""
+    return out, note
+
+
+def _draft(dataset: str, person_id: str, a: dict) -> dict:
+    """The accusation draft: the AI's reasoning and documents, with the whole scheme's entries cited."""
+    txs, note = scheme_entries(dataset, person_id, a.get("transaction_ids", [])) if person_id else (a.get("transaction_ids", []), "")
+    reasoning = a.get("reasoning", "")
+    if note and reasoning and len(reasoning) + len(note) <= 4000:
+        reasoning = reasoning.rstrip() + note
+    return {"person_id": person_id, "reasoning": reasoning, "transaction_ids": txs, "document_ids": a.get("document_ids", []),
+            "sample_entries": a.get("transaction_ids", [])}
+
+
 def case(dataset: str, run_id: str, case_id: str) -> dict:
     rows = query_dicts(dataset, """SELECT * FROM run_cases FINAL WHERE run_id = {r:String} AND case_id = {c:String}
                                    ORDER BY updated_at DESC LIMIT 1""", {"r": run_id, "c": case_id})
@@ -113,8 +170,7 @@ def case(dataset: str, run_id: str, case_id: str) -> dict:
         "motive": a.get("motive"),
         "co_responsible": a.get("co_with", []),
         "trail": trail,
-        "draft": {"person_id": c["person_id"], "reasoning": a.get("reasoning", ""), "transaction_ids": a.get("transaction_ids", []),
-                  "document_ids": a.get("document_ids", [])},
+        "draft": _draft(dataset, c["person_id"], a),
         "accused": accused[0] if accused else None,
         "assessment": a,
     }
