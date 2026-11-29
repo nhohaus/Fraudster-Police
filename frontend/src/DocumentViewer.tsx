@@ -194,7 +194,7 @@ function PdfView({ url, words }: { url: string; words: string[] }) {
   useEffect(() => {
     if (!buf) return
     let live = true
-    pdfjs().then(lib => lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise).then(async p => {
+    pdfjs().then(lib => lib.getDocument({ data: new Uint8Array(buf) }).promise).then(async p => {
       if (!live) return
       setPdf(p)
       const re = termRe(words), found: number[] = []
@@ -220,7 +220,7 @@ function PdfView({ url, words }: { url: string; words: string[] }) {
       const c = canvas.current!
       c.width = Math.floor(vp.width * ratio); c.height = Math.floor(vp.height * ratio)
       c.style.width = `${Math.floor(vp.width)}px`; c.style.height = `${Math.floor(vp.height)}px`
-      const r = pg.render({ canvasContext: c.getContext('2d')!, viewport: vp, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined })
+      const r = pg.render({ canvas: c, canvasContext: c.getContext('2d')!, viewport: vp, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined })
       task = r
       await r.promise
       if (!live) return
