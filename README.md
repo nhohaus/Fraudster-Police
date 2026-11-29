@@ -10,6 +10,9 @@ short list of people to accuse, each with the ledger entries and documents that 
 
 - Not a developer? Read the [team guide](GUIDE.md).
 - Demo walk-through: [docs/DEMO.md](docs/DEMO.md).
+- Technical documentation for the jury (architecture, every API, framework and tool, our own endpoints, configuration):
+  [docs/TECHNICAL.md](docs/TECHNICAL.md).
+- Security and Aikido status: [SECURITY.md](SECURITY.md).
 
 ## The problem
 
@@ -69,6 +72,16 @@ Built with **Google Gemini**, **ClickHouse Cloud**, **Gradium**, **Aikido** and 
 | **Gradium** | Voice for the case chat: ask a question by speaking, have the answer read out, hands-free while reading documents | [`voice.py`](backend/src/fraudster/voice.py), [`VoiceButtons.tsx`](frontend/src/VoiceButtons.tsx) |
 | **Aikido** | Security scanning of the repo; the findings were fixed and are covered by regression tests | [SECURITY.md](SECURITY.md), [`test_security.py`](backend/tests/test_security.py) |
 | **Google Cloud Run** | Hosts the app (one container: API + built UI), secrets in Secret Manager | [`Dockerfile`](Dockerfile), [`deploy/`](deploy) |
+
+## Built with
+
+- **Backend:** Python 3.12, FastAPI, Uvicorn, Pydantic, httpx, clickhouse-connect, google-genai, pypdf
+- **Frontend:** React 19, TypeScript, Vite, pdfjs-dist
+- **Data and AI:** ClickHouse Cloud, Google Gemini on Vertex AI, Gradium (voice)
+- **External API:** the organisers' Audit Clue API (ledger, records, metered documents, accusations)
+- **Hosting and tooling:** Google Cloud Run, Secret Manager, Docker, mise, uv, npm, GitHub Actions, ruff, pytest, Aikido
+
+What each one does and where it sits in the code is in [docs/TECHNICAL.md](docs/TECHNICAL.md).
 
 ## Results
 
