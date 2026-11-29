@@ -390,6 +390,76 @@ def pattern_actors(dataset: str, results: list[dict], raised: set[tuple[str, str
     return sorted(out, key=lambda x: -x["score"])
 
 
+REQUESTER_WARNINGS = {"stores: no delivery booked", "requester: delivered direct to site"}
+OWNERSHIP_LINKS = {"OWNER_IS_STAFF", "OWNER_IS_HOUSEHOLD", "HOLDER_IS_HOUSEHOLD", "HOLDER_AT_STAFF_ADDRESS",
+                   "HOLDER_IS_OTHER_STAFF", "DIVERTED_TO_OTHER_HOLDER"}
+FAST_OR_SPLIT = {"R01", "R01b", "R04"}  # paid unusually fast / orders just under an approval limit
+
+
+def requester_actors(dataset: str, results: list[dict], raised: set[tuple[str, str]]) -> list[dict]:
+    """The organisers' purchasing pattern, as ONE composite person lead on the REQUESTER (never the AP clerk who
+    keyed the invoice): the person who requested an order and accepted the goods themselves (REQUESTED_AND_ACCEPTED),
+    plus whatever else points the same way on those entries: stores warnings ("delivered direct to site", no stores
+    log), the same person onboarding the supplier, fast payment or orders just under an approval limit (ledger), and
+    a registry owner / account holder in their household or at their home address (checked automatically by the
+    document links: staff_households, personnel files). Raised once per person, over every lead of the run."""
+    by_tx: dict[str, list[dict]] = {}
+    for r in results:
+        for x in (r.get("assessment") or {}).get("links") or []:
+            if x.get("transaction_id"):
+                by_tx.setdefault(x["transaction_id"], []).append(x)
+    req: dict[str, dict] = {}
+    for tx, xs in by_tx.items():
+        for x in xs:
+            ids = _PID.findall(x.get("person_hint") or "")
+            if x.get("link_type") == "REQUESTED_AND_ACCEPTED" and ids and (ids[0], "REQUESTER") not in raised:
+                g = req.setdefault(ids[0], {"name": (x.get("person_hint") or "").split(" (")[0], "entries": set(),
+                                            "warnings": set(), "onboarded": set(), "ownership": []})
+                g["entries"].add(tx)
+    if not req:
+        return []
+    cps: dict[str, str] = {}
+    rules: dict[str, set[str]] = {}
+    txs = sorted({t for g in req.values() for t in g["entries"]})
+    try:
+        for row in query_dicts(dataset, "SELECT entry_number, any(counterparty) AS cp FROM entry_counterparty "
+                                        "WHERE entry_number IN {t:Array(String)} GROUP BY entry_number", {"t": txs}):
+            cps[row["entry_number"]] = row["cp"]
+        mine = sorted(set(cps.values()) - {""})
+        for row in query_dicts(dataset, """SELECT cp, groupUniqArray(rule) AS rules FROM signals_scored
+                                           WHERE cp IN {c:Array(String)} AND rule IN {r:Array(String)} GROUP BY cp""",
+                               {"c": mine, "r": sorted(FAST_OR_SPLIT)}):
+            rules[row["cp"]] = set(row["rules"])
+    except Exception as e:  # noqa: BLE001 - pipeline tables missing (tests): the document part still counts
+        print(f"[autorun] requester ledger signals unavailable: {e}")
+    out = []
+    for pid, g in req.items():
+        my_cps = {cps.get(t) or "" for t in g["entries"]} - {""}
+        for tx, xs in by_tx.items():
+            same = tx in g["entries"] or (cps.get(tx) or "") in my_cps
+            for x in xs if same else []:
+                named = pid in _PID.findall(x.get("person_hint") or "")
+                if x.get("link_type") == "STAFF_WARNING" and x.get("detail") in REQUESTER_WARNINGS and tx in g["entries"]:
+                    g["warnings"].add(x["detail"])
+                elif x.get("link_type") == "SUPPLIER_ONBOARDED_BY" and named:
+                    g["onboarded"].add(cps.get(tx) or tx)
+                elif x.get("link_type") in OWNERSHIP_LINKS and named:
+                    g["ownership"].append(f"{x['link_type']}: {x.get('detail', '')[:160]}")
+        ledger = sorted(set().union(*[rules.get(c, set()) for c in my_cps])) if my_cps else []
+        points = ["requested the order and accepted the goods themselves"]
+        points += sorted(g["warnings"])  # "stores: no delivery booked", "requester: delivered direct to site"
+        points += [f"onboarded the supplier {c} themselves" for c in sorted(g["onboarded"])]
+        points += [f"ledger: {r} on the supplier" for r in ledger]
+        if len(points) < 2 and not g["ownership"]:
+            continue  # self-acceptance alone is common in small teams: it needs a second point
+        entries = sorted(g["entries"])
+        out.append({"lead_type": "person", "lead_id": pid, "lead_name": g["name"], "score": 10.0 * len(points),
+                    "branches": ["Requester"], "entries": entries, "reuse_held": True,
+                    "pattern": {"act": "REQUESTED_AND_ACCEPTED", "entries": entries, "counterparties": sorted(my_cps),
+                                "seen_in_leads": [], "requester": {"points": points, "ownership": g["ownership"]}}})
+    return sorted(out, key=lambda x: -x["score"])
+
+
 def role_normal(dataset: str, pid: str, act: str, count: int) -> dict:
     """How often peers with the same title are the documented actor of the same act (in the documents held so
     far), so "normal for the role" is tested rather than assumed."""
@@ -784,7 +854,7 @@ def persons(a: dict) -> list[dict]:
                   "co_with": [a.get("responsible_name", "")], "trial": c.get("trial")})
         b["hard_links"] = [x for x in _links(a) if x.get("strength") == "hard" and _names(x, c["person_id"], c["name"])]
         own_money = _hard_money_link(b) is not None or any(
-            x.get("link_type") == "TARGET_MET_BY_LATER_CREDITED" for x in b["hard_links"])
+            x.get("link_type") in ("TARGET_MET_BY_LATER_CREDITED", "TARGET_MET_BY_PERIOD_END_SALES") for x in b["hard_links"])
         b["recommendation"] = a.get("recommendation") if own_money else "review"  # named, not proven: a person decides
         b["confidence"] = min(float(a.get("confidence") or 0), 0.9) if own_money else 0.0
         out.append(b)
@@ -821,7 +891,8 @@ PATTERN_MIN_COUNTERPARTIES = 2
 _PID = re.compile(r"p-\d+")
 # Discovery: who the documents show acting. Self-approval and keying a payee account count as "acted" here (a
 # reason to look at the person), never as money links.
-DISCOVERY_LINKS = ACTOR_LINKS | {"SELF_APPROVAL_RECORDED", "ACCOUNT_KEYED_BY"}
+DISCOVERY_LINKS = ACTOR_LINKS | {"SELF_APPROVAL_RECORDED", "ACCOUNT_KEYED_BY", "TARGET_MET_BY_PERIOD_END_SALES",
+                                 "TARGET_MET_BY_LATER_CREDITED"}
 
 
 def _names(link: dict, pid: str, name: str) -> bool:
@@ -993,6 +1064,21 @@ def _trial_gate(a: dict, require_trial: bool) -> tuple[str, str] | None:
 
 
 def _verdict(a: dict, require_trial: bool | None = None) -> tuple[str, str]:
+    """_verdict_core, with the requester rule: a composite requester case (see requester_actors) is a suggestion
+    only with a document tying the money to the requester: a registry owner or account holder in their household
+    or at their home address, or their own payee account. Without it a person reviews it (strong lead, not proof)."""
+    verdict, reason = _verdict_core(a, require_trial)
+    rq = (a.get("pattern") or {}).get("requester")
+    if rq is not None and verdict == "suggested":
+        pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
+        if not rq.get("ownership") and not any(x.get("link_type") in OWNERSHIP_LINKS and _names(x, pid, name)
+                                               for x in _links(a)):
+            return "review", ("requester pattern (" + "; ".join(rq.get("points") or []) + "), but no registry owner or "
+                              "account holder in their household or at their address: not proof the money reached them")
+    return verdict, reason
+
+
+def _verdict_core(a: dict, require_trial: bool | None = None) -> tuple[str, str]:
     """suggested / review / dismissed with the reason. require_trial (default: the trial is enabled) means a
     suggestion needs a trial that cleared it; False is only for deciding whether to run the trial."""
     if require_trial is None:
@@ -1063,7 +1149,7 @@ def _verdict_misstated(a: dict, met: list[str], pointer: str, require_trial: boo
     knew = "knowledge" in met and bool((a.get("knowledge") or {}).get("document_ids"))
     mine = [x for x in _links(a) if _names(x, pid, name)]
     motive = (a.get("motive") or {}).get("met") and bool((a.get("motive") or {}).get("document_ids"))
-    if any(x.get("link_type") == "TARGET_MET_BY_LATER_CREDITED" for x in mine):
+    if any(x.get("link_type") in ("TARGET_MET_BY_LATER_CREDITED", "TARGET_MET_BY_PERIOD_END_SALES") for x in mine):
         motive = True  # the incentive statement itself shows the target depended on the later-credited sales
     elif any(x.get("link_type") == "TARGET_MISSED_ANYWAY" for x in mine):
         return "review", "the incentive statement shows the target was missed even with the later-credited sales: no target depended on them"
@@ -1183,6 +1269,12 @@ def _run(job: Job) -> None:
                             job.progress["leads_total"] = job.progress.get("leads_total", 0) + len(new)
                             job.event(f"{r['lead_name']}: documents show {', '.join(x['lead_name'] for x in new)} acting: "
                                       "looking at them next (entries already held)")
+                        for rq in requester_actors(job.dataset, results, raised):
+                            raised.add((rq["lead_id"], "REQUESTER"))
+                            known.add(("person", rq["lead_id"]))
+                            actors.append(rq)
+                            job.progress["leads_total"] = job.progress.get("leads_total", 0) + 1
+                            job.event(f"Requester: {rq['lead_name']} - " + "; ".join(rq["pattern"]["requester"]["points"]))
                         for pat in pattern_actors(job.dataset, results, raised):
                             raised.add((pat["lead_id"], pat["pattern"]["act"]))
                             known.add(("person", pat["lead_id"]))

@@ -19,6 +19,10 @@ never by ledger signals alone. This module looks for exactly those ties in the d
                                        held by someone who is not the payee, the supplier or its owners
   hard  TARGET_MET_BY_LATER_CREDITED   incentive statement: the target was reached only with sales credited after the period
   soft  TARGET_MISSED_ANYWAY           incentive statement: target missed even with those sales (no motive from it)
+  soft  CUSTOMER_IS_PAYEE              a payee's account, registry number or holder is a customer's (customer master
+                                       documents seen with any entry; pipeline rule R14)
+  hard  TARGET_MET_BY_PERIOD_END_SALES incentive statement + ledger: booked - target < the person's period-end sales
+                                       at risk (unshipped, shipped after, hold released, credited after; targets.py)
   soft  INSTRUCTION_BY                 the author of a request in the correspondence (date an invoice this month,
                                        amounts as submitted, bank details changed, invoice reissued)
   soft  HOLD_RELEASED_BY               change history: a hold (e.g. billing awaiting shipment) released by this person
@@ -50,7 +54,7 @@ from pathlib import Path
 from .config import settings
 from .db import client, query_dicts
 
-VERSION = 5  # bump when the parsers change: stored links of older versions are recomputed
+VERSION = 6  # bump when the parsers change: stored links of older versions are recomputed
 
 DDL = """CREATE TABLE IF NOT EXISTS hard_links (
     transaction_id String, link_type LowCardinality(String), strength LowCardinality(String),
@@ -428,12 +432,86 @@ def links(tx: str, docs: list[tuple[str, str, dict]], staff: dict[str, str],
 _ready: set[str] = set()
 
 
+DDL_ACCOUNTS = """CREATE TABLE IF NOT EXISTS party_accounts (
+    role LowCardinality(String), party String, account String, registry String, document_id String,
+    transaction_id String, at DateTime64(3)
+) ENGINE = ReplacingMergeTree(at) ORDER BY (role, party, account, registry)"""
+
+
 def ensure(dataset: str) -> None:
     if dataset in _ready:  # once per process
         return
     client(dataset).command(DDL)
     client(dataset).command(DDL_HOUSEHOLDS)
+    client(dataset).command(DDL_ACCOUNTS)
     _ready.add(dataset)
+
+
+def _company_key(name: str | None) -> str:
+    """A company name without case, punctuation and legal form, for matching a holder to a customer."""
+    n = re.sub(r"[^a-z0-9 ]", " ", (name or "").lower())
+    n = re.sub(r"\b(inc|ltd|llc|co|corp|corporation|company|plc|gmbh|limited|the)\b", " ", n)
+    return " ".join(n.split())
+
+
+def _party_accounts(docs: list[tuple[str, str, dict]]) -> list[dict]:
+    """Bank accounts / registry numbers of the parties in these documents: customers (customer master) and the
+    paid side (vendor master remittance account, payee setup, account holder)."""
+    out = []
+    for did, fn, f in docs:
+        kind = doc_type(fn)
+        if kind == "customer_master" and f.get("Name"):
+            out.append({"role": "customer", "party": f["Name"], "account": f.get("Bank account") or "",
+                        "registry": f.get("Registry no") or "", "document_id": did})
+        elif kind == "vendor_master" and f.get("Name"):
+            out.append({"role": "payee", "party": f["Name"], "account": f.get("Remittance account") or "",
+                        "registry": f.get("Registry no") or "", "document_id": did})
+        elif kind == "payee_setup" and f.get("account"):
+            out.append({"role": "payee", "party": f.get("payee_name") or "", "account": f["account"], "registry": "",
+                        "document_id": did})
+        elif kind == "account_holder" and f.get("account"):
+            out.append({"role": "holder", "party": f.get("holder") or "", "account": f["account"], "registry": "",
+                        "document_id": did})
+    return [x for x in out if x["account"] not in ("", "-") or x["registry"] not in ("", "-")]
+
+
+def _customer_payee_links(dataset: str, tx: str, docs: list[tuple[str, str, dict]]) -> list[dict]:
+    """CUSTOMER_IS_PAYEE: a party paid on this entry shares a bank account, registry number or (holder) name with a
+    customer, or this entry's customer shares them with a party the company pays. Remembers the accounts seen."""
+    mine = _party_accounts(docs)
+    if not mine:
+        return []
+    now = datetime.fromtimestamp(time.time(), UTC)
+    try:
+        client(dataset).insert("party_accounts", [[x["role"], x["party"], x["account"], x["registry"], x["document_id"], tx, now]
+                                                  for x in mine],
+                               column_names=["role", "party", "account", "registry", "document_id", "transaction_id", "at"])
+        accts = sorted({x["account"] for x in mine if x["account"] not in ("", "-")})
+        regs = sorted({x["registry"] for x in mine if x["registry"] not in ("", "-")})
+        others = query_dicts(dataset, """SELECT role, party, account, registry, document_id FROM party_accounts FINAL
+                                         WHERE account IN {a:Array(String)} OR registry IN {r:Array(String)}
+                                            OR role IN ('customer', 'holder')""", {"a": accts, "r": regs})
+    except Exception as e:  # noqa: BLE001
+        print(f"[hard_links] party accounts for {tx} unavailable: {e}")
+        return []
+    out, seen = [], set()
+    for x in mine:
+        for o in others:
+            if (x["role"] == "customer") == (o["role"] == "customer") or _company_key(x["party"]) == _company_key(o["party"]) == "":
+                continue
+            cust, paid = (x, o) if x["role"] == "customer" else (o, x)
+            if _company_key(cust["party"]) == _company_key(paid["party"]) and cust["party"] == paid["party"]:
+                continue  # the same company as customer and supplier under its own name: R14's name match covers it
+            how = ("bank account " + x["account"] if x["account"] not in ("", "-") and x["account"] == o["account"]
+                   else "registry no " + x["registry"] if x["registry"] not in ("", "-") and x["registry"] == o["registry"]
+                   else "holder name" if paid["role"] == "holder" and _company_key(paid["party"]) == _company_key(cust["party"]) != "" else "")
+            if not how or (cust["party"], paid["party"], how) in seen:
+                continue
+            seen.add((cust["party"], paid["party"], how))
+            out.append({"link_type": "CUSTOMER_IS_PAYEE", "strength": "soft", "person_hint": None,
+                        "detail": f"customer {cust['party']} and paid party {paid['party']} ({paid['role']}) share the {how}",
+                        "document_ids": sorted({x["document_id"], o["document_id"]})})
+    return out
 
 
 def _remember_households(dataset: str, tx: str, docs: list[tuple[str, str, dict]]) -> None:
@@ -576,7 +654,17 @@ def compute(dataset: str, tx: str) -> list[dict] | None:
         _remember_households(dataset, tx, docs)
     except Exception as e:  # noqa: BLE001
         print(f"[hard_links] households for {tx} not stored: {e}")
-    return links(tx, docs, staff, owner_of, payee, _known_files(dataset, docs))
+    out = links(tx, docs, staff, owner_of, payee, _known_files(dataset, docs))
+    try:
+        out += _customer_payee_links(dataset, tx, docs)
+    except Exception as e:  # noqa: BLE001
+        print(f"[hard_links] customer/payee check for {tx} skipped: {e}")
+    try:  # the target test needs the ledger: booked - target against the period-end sales at risk
+        from .targets import statement_links
+        out += statement_links(dataset, docs)
+    except Exception as e:  # noqa: BLE001
+        print(f"[hard_links] target test for {tx} skipped: {e}")
+    return out
 
 
 def extract(dataset: str, tx: str, refresh: bool = False) -> list[dict]:

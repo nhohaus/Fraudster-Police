@@ -412,7 +412,7 @@ def _mentions(dataset: str, related: dict[str, dict], held: set[str]) -> tuple[l
 # Ledger rules that point at books made to look better (our own rule catalog, the same for every dataset):
 # year-end sales credited after period end / unshipped / per sales rep, assets debited outside a purchase,
 # stock adjustments and write-offs, period-end manual journals.
-TARGET_RULES = {"R12", "R12b", "R12c", "R15", "R16", "R17"}
+TARGET_RULES = {"R12", "R12b", "R12c", "R15", "R16", "R17", "R17b", "R19", "R19t"}
 TARGET_BRANCH = "Financial statement"
 
 

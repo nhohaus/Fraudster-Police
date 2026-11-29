@@ -63,8 +63,15 @@ def one(c: dict) -> dict:
     autorun._annotate(D, [{"assessment": a}])
     verdict, why = autorun._verdict(a, require_trial=False)
     t0 = time.time()
-    t = ({"conclusion": "-", "reason": "", "seconds": 0} if "--verdict-only" in sys.argv
-         else trial.run(D, c["run_id"], c["lead"], a))  # tried even if _verdict stops it: shows what the trial alone does
+    if "--saved-trial" in sys.argv:  # the current rules on the trial each case already had (free: no Gemini)
+        t = c["assessment"].get("trial") or {"conclusion": "-", "reason": "no saved trial", "seconds": 0}
+        if t.get("conclusion") == "-":
+            return {"final": verdict, "person": a["responsible_name"], "correct": c["correct"], "run": c["run_id"],
+                    "lead": c["lead"]["lead_name"], "source": c["source"], "verdict_before": verdict,
+                    "verdict_reason": why, "trial": {**t, "conclusion": "none"}, "wall": 0}
+    else:
+        t = ({"conclusion": "-", "reason": "", "seconds": 0} if "--verdict-only" in sys.argv
+             else trial.run(D, c["run_id"], c["lead"], a))  # tried even if _verdict stops it: shows what the trial alone does
     final = autorun._verdict({**a, "trial": t}, require_trial=True)[0] if t.get("conclusion") != "-" else "-"
     return {"final": final, "person": a["responsible_name"], "correct": c["correct"], "run": c["run_id"], "lead": c["lead"]["lead_name"],
             "source": c["source"], "verdict_before": verdict, "verdict_reason": why, "trial": t, "wall": round(time.time() - t0, 1)}
@@ -134,9 +141,10 @@ def main() -> None:
         final = r["final"]
         ok = (final == "suggested") == bool(r["correct"]) if final != "-" else (r["verdict_before"] == "suggested") == bool(r["correct"])
         print(f"{r['person']:22} {'culprit' if r['correct'] else 'wrong':6} {r['verdict_before']:10} {t['conclusion']:10} "
-              f"{final:10} {t['seconds']:5}  {'OK ' if ok else 'BAD'} {r['lead']}: {(t['reason'] or r['verdict_reason'])[:140]}"
+              f"{final:10} {t.get('seconds', 0):5}  {'OK ' if ok else 'BAD'} {r['lead']}: {(t.get('reason') or r['verdict_reason'])[:140]}"
               + (f" [settle {t['settling_entry']['transaction_id']}]" if t.get("settling_entry") else ""))
-    discovery_and_unfinished()
+    if "--saved-trial" not in sys.argv:
+        discovery_and_unfinished()
     if "--out" in sys.argv:
         with open(sys.argv[sys.argv.index("--out") + 1], "w") as f:
             json.dump(results, f, indent=1, default=str)

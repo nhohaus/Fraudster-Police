@@ -279,34 +279,143 @@ INSERT INTO signals_rules
 SELECT entry_number, 'R13', party_name, '', concat('receipt credited to ', credit_account, ': ', memo)
 FROM receipts WHERE credit_account != 'AR 001 Accounts receivable';
 
--- R14 a customer that the company also pays.
+-- R14 a customer that the company also pays: the payee's name matches a customer's once case, punctuation and the
+-- legal form are ignored ("Torland Ore Processing Inc" = "TORLAND ORE PROCESSING, LLC"). A match on bank account,
+-- registry number or account holder needs the documents: added after the rules from CUSTOMER_IS_PAYEE (targets.py).
 INSERT INTO signals_rules
-SELECT entry_number, 'R14', name, '', concat(name, ' is a customer and was paid via ', src)
-FROM (SELECT p.entry_number, p.supplier_name AS name, 'AP' AS src FROM ap_payments p
-      UNION ALL SELECT w.entry_number, w.payee_raw, 'wire' FROM wire_payments w)
-WHERE name IN (SELECT name FROM customers);
-
--- R15 debits to fixed assets outside the property purchase (expenses capitalised?).
-INSERT INTO signals_rules
-SELECT l.entry_number, 'R15', '', '', concat('debit ', toString(sum(l.debit)), ' to ', any(l.account), ': ', any(l.memo))
-FROM ledger l
-WHERE l.debit > 0 AND match(l.account, 'FIXED ASSET|BUILDINGS|LAND')
-  AND l.source != 'Property' AND NOT has((SELECT names FROM params WHERE key = 'opening_entries'), l.entry_number)
-  AND NOT startsWith(l.memo, 'Opening balances')
-GROUP BY l.entry_number;
+WITH norm AS (SELECT name, arrayStringConcat(arrayFilter(w -> NOT has(['inc', 'ltd', 'llc', 'co', 'corp', 'corporation',
+                     'company', 'plc', 'gmbh', 'limited', 'the'], w), splitByWhitespace(trim(replaceRegexpAll(lower(name),
+                     '[^a-z0-9 ]', ' ')))), ' ') AS n FROM customers)
+SELECT x.entry_number, 'R14', x.name, '', concat(x.name, ' is customer ', c.name, ' and was paid via ', x.src)
+FROM (SELECT p.entry_number AS entry_number, p.supplier_name AS name, 'AP' AS src FROM ap_payments p
+      UNION ALL SELECT w.entry_number, w.payee_raw, 'wire' FROM wire_payments w) x
+JOIN norm c ON c.n = arrayStringConcat(arrayFilter(w -> NOT has(['inc', 'ltd', 'llc', 'co', 'corp', 'corporation',
+                     'company', 'plc', 'gmbh', 'limited', 'the'], w), splitByWhitespace(trim(replaceRegexpAll(lower(x.name),
+                     '[^a-z0-9 ]', ' ')))), ' ')
+WHERE c.n != '';
 
 -- R16 stock count adjustment / write-off.
 INSERT INTO signals_rules
 SELECT entry_number, 'R16', '', '', concat(document_number, ' for ', toString(amount))
 FROM entries WHERE source = 'Inventory' AND startsWith(memo, 'Stock count adjustment');
 
--- R17 period-end manual journal on revenue, receivables, stock or assets.
+-- R17 period-end journal: an Inventory, Treasury or General entry within 3 days of a quarter end (the year end
+-- included) on revenue, receivables, stock, fixed assets or accruals. Routine recurring entries are left out:
+-- depreciation, opening balances, interest accruals of the loan schedule, stock counts (R16), shipments' cost
+-- relief, and any memo pattern booked in 6 or more months (the monthly accrual cycle and its reversals).
 INSERT INTO signals_rules
-SELECT entry_number, 'R17', '', '', concat(toString(posting_date), ' ', account_set, ': ', memo)
-FROM manual_journals
-WHERE (toDayOfMonth(posting_date) >= toDayOfMonth(toLastDayOfMonth(posting_date)) - 2 OR toDayOfMonth(posting_date) <= 3)
-  AND match(account_set, 'REVENUE|AR 001|INVENTORY|FIXED ASSET|BUILDINGS|LAND')
-  AND NOT match(memo, '^(Monthly depreciation|Opening balances|Accrual - |Reversal of GJ)');
+WITH (SELECT day FROM params WHERE key = 'fy_start') AS fy,
+qe AS (SELECT arrayMap(k -> addMonths(fy, 3 * k) - 1, range(1, 5)) AS ends),
+-- a memo pattern (digits removed) booked in >= 6 different months is a recurring routine entry
+routine AS (SELECT replaceRegexpAll(memo, '[0-9]', '') AS stem FROM entries
+            WHERE source IN ('Inventory', 'Treasury', 'General') GROUP BY stem
+            HAVING uniqExact(toStartOfMonth(posting_date)) >= 6)
+SELECT e.entry_number, 'R17', '', '',
+       concat(toString(e.posting_date), ' (quarter end ', toString(arrayFirst(q -> abs(dateDiff('day', q, e.posting_date)) <= 3, qe.ends)),
+              ') ', e.source, ' ', e.account_set, ': ', e.memo)
+FROM entries e, qe
+WHERE e.source IN ('Inventory', 'Treasury', 'General')
+  AND arrayExists(q -> abs(dateDiff('day', q, e.posting_date)) <= 3, qe.ends)
+  AND match(e.account_set, 'REVENUE|AR 001|INVENTORY|FIXED ASSET|BUILDINGS|LAND|ACCRUED')
+  AND NOT match(e.memo, '(?i)^(Monthly depreciation|Opening balances|Interest accrual|Stock count adjustment|Cost of goods sold relief|Revers)')
+  AND NOT has((SELECT names FROM params WHERE key = 'opening_entries'), e.entry_number)
+  AND replaceRegexpAll(e.memo, '[0-9]', '') NOT IN (SELECT stem FROM routine);
+
+-- R17b accrual not reversed: an accrual journal with no reversal referring to it (or booking the same amount
+-- against the same accounts) within the next two months. Accruals from the data's last two months are left out:
+-- their reversal may fall after the data ends.
+INSERT INTO signals_rules
+WITH (SELECT max(posting_date) FROM entries) AS last_day,
+rev AS (SELECT DISTINCT regexpExtract(memo, '(GJ-\\d{4}-\\d+)', 1) AS ref FROM entries
+        WHERE match(memo, '(?i)^revers') AND ref != ''),
+acc AS (SELECT entry_number, posting_date, amount, account_set, memo, source FROM entries
+        WHERE source IN ('General', 'Treasury') AND match(memo, '(?i)^accrual') AND NOT match(memo, '(?i)^Interest accrual')
+          AND posting_date <= last_day - 62),
+same AS (SELECT DISTINCT a.entry_number AS entry_number FROM acc a JOIN entries r
+             ON r.account_set = a.account_set AND round(r.amount, 2) = round(a.amount, 2)
+         WHERE r.entry_number != a.entry_number AND r.posting_date > a.posting_date
+           AND r.posting_date <= a.posting_date + 62 AND match(r.memo, '(?i)^revers'))
+SELECT entry_number, 'R17b', '', '', concat(toString(posting_date), ' ', account_set, ': ', memo, ' - not reversed')
+FROM acc WHERE entry_number NOT IN (SELECT ref FROM rev) AND entry_number NOT IN (SELECT entry_number FROM same);
+
+-- R15 costs moved into fixed assets that are not capital spending: an AP invoice of a supplier the supplier list
+-- does not class as equipment, or a journal moving an expense account (repairs, fees, services) into fixed
+-- assets. Equipment bought from equipment suppliers is ordinary capex and no longer fires.
+INSERT INTO signals_rules
+SELECT l.entry_number, 'R15', ifNull(ec.counterparty, ''), '',
+       concat('debit ', toString(sum(l.debit)), ' to ', any(l.account), ' (', any(e.source),
+              if(any(s.category) != '', concat(', supplier class ', any(s.category)), ''), '): ', any(e.memo))
+FROM ledger l JOIN entries e ON e.entry_number = l.entry_number
+LEFT JOIN entry_counterparty ec ON ec.entry_number = l.entry_number
+LEFT JOIN suppliers s ON s.name = ec.counterparty
+WHERE l.debit > 0 AND match(l.account, 'FIXED ASSET|BUILDINGS|LAND')
+  AND e.source != 'Property' AND NOT has((SELECT names FROM params WHERE key = 'opening_entries'), l.entry_number)
+  AND NOT startsWith(e.memo, 'Opening balances')
+  AND ((e.source = 'Accounts Payable' AND ifNull(s.category, '') NOT IN ('equipment', ''))
+       OR (e.source != 'Accounts Payable'
+           AND match(e.account_set, '(?i)REPAIR|PROF|FEES|SERVICE COST|CONSULT|MAINT|OFFICE|MARKETING|TRAVEL|RENT|UTILIT|INSURANCE|FREIGHT')))
+GROUP BY l.entry_number, ec.counterparty;
+
+-- Sales at risk at a period end, per sales rep (person level): what a target could have been met with.
+-- For every quarter end (the year end included) and rep: product invoices of the period's last month never
+-- shipped, invoiced on or before the period end but shipped after it, and credit notes in the month after the
+-- period end for customers the rep invoiced in that last month (capped at those sales). Invoices of the data's
+-- last N days are not "unshipped": N = the 99th percentile invoice -> shipment lag (shipments can fall after the
+-- data ends). One row per rep and period; the entry is the rep's largest such invoice (its documents carry the
+-- incentive statement). Ledger only: whether a target depended on it is settled by the incentive statement
+-- (targets.py, TARGET_MET_BY_PERIOD_END_SALES).
+CREATE OR REPLACE TABLE sales_at_risk ENGINE = MergeTree ORDER BY (rep, period_end) AS
+WITH (SELECT day FROM params WHERE key = 'fy_start') AS fy,
+     (SELECT max(posting_date) FROM entries) AS last_day,
+     (SELECT toUInt32(ceil(quantile(0.99)(greatest(0, dateDiff('day', s.posting_date, sh.d)))))
+      FROM sales_docs s JOIN (SELECT invoice_no, min(posting_date) AS d FROM shipments GROUP BY invoice_no) sh
+          ON sh.invoice_no = s.document_number WHERE s.kind = 'invoice') AS lag,
+ends AS (SELECT arrayJoin(arrayMap(k -> addMonths(fy, 3 * k) - 1, range(1, 5))) AS pe),
+ship AS (SELECT invoice_no, min(posting_date) AS d FROM shipments GROUP BY invoice_no),
+inv AS (
+    SELECT ends.pe AS pe, s.entry_number AS entry_number, s.rep_employee_no AS rep, s.customer_name AS customer,
+           s.document_number AS doc, s.amount AS amount, s.posting_date AS day, ship.d AS shipped,
+           multiIf(s.is_product_sale AND ship.invoice_no = '' AND s.posting_date <= last_day - lag, 'unshipped',
+                   s.is_product_sale AND ship.d > ends.pe, 'shipped after', '') AS why
+    FROM sales_docs s CROSS JOIN ends LEFT JOIN ship ON ship.invoice_no = s.document_number
+    WHERE s.kind = 'invoice' AND s.rep_employee_no != '' AND s.posting_date > addMonths(ends.pe + 1, -1) - 1
+      AND s.posting_date <= ends.pe AND ends.pe <= last_day),
+quarter AS (
+    SELECT ends.pe AS pe, s.rep_employee_no AS rep, sum(s.amount) AS booked
+    FROM sales_docs s CROSS JOIN ends
+    WHERE s.kind = 'invoice' AND s.rep_employee_no != '' AND s.posting_date > addMonths(ends.pe + 1, -3) - 1
+      AND s.posting_date <= ends.pe GROUP BY pe, rep),
+credits AS (
+    SELECT ends.pe AS pe, c.customer_name AS customer, sum(c.amount) AS credited
+    FROM sales_docs c CROSS JOIN ends
+    WHERE c.kind = 'credit_note' AND c.posting_date > ends.pe AND c.posting_date <= addMonths(ends.pe, 1)
+    GROUP BY pe, customer),
+rep_credit AS (
+    SELECT i.pe AS pe, i.rep AS rep, sum(least(c.credited, i.sold)) AS credited, groupArray(i.customer) AS customers
+    FROM (SELECT pe, rep, customer, sum(amount) AS sold FROM inv GROUP BY pe, rep, customer) i
+    JOIN credits c ON c.pe = i.pe AND c.customer = i.customer GROUP BY pe, rep)
+SELECT q.rep AS rep, p.person_id AS person_id, q.pe AS period_end, q.booked AS booked,
+       sumIf(i.amount, i.why = 'unshipped') AS unshipped, sumIf(i.amount, i.why = 'shipped after') AS shipped_after,
+       any(ifNull(rc.credited, 0)) AS credited_after,
+       unshipped + shipped_after + credited_after AS at_risk,
+       argMaxIf(i.entry_number, i.amount, i.why != '') AS top_entry,
+       if(top_entry = '', argMax(i.entry_number, i.amount), top_entry) AS best_entry, any(lag) AS lag_days
+FROM quarter q JOIN people p ON p.employee_no = q.rep
+LEFT JOIN inv i ON i.pe = q.pe AND i.rep = q.rep
+LEFT JOIN rep_credit rc ON rc.pe = q.pe AND rc.rep = q.rep
+GROUP BY q.rep, p.person_id, q.pe, q.booked;
+
+-- R19 a sales rep whose period-end sales at risk are far above the other reps' (>= 5x the period's median share of
+-- the quarter's sales, and >= 5 %): a target may have been met with them. Settled by the incentive statement.
+INSERT INTO signals_rules
+WITH med AS (SELECT period_end, median(at_risk / booked) AS m FROM sales_at_risk WHERE booked > 0 GROUP BY period_end)
+SELECT s.best_entry, 'R19', '', s.person_id,
+       concat(toString(s.period_end), ': ', toString(round(s.at_risk, 2)), ' of ', toString(round(s.booked, 2)),
+              ' quarter sales at risk (unshipped ', toString(round(s.unshipped, 2)), ', shipped after ',
+              toString(round(s.shipped_after, 2)), ', credited after ', toString(round(s.credited_after, 2)),
+              '); other reps median ', toString(round(100 * m.m, 2)), ' %')
+FROM sales_at_risk s JOIN med m ON m.period_end = s.period_end
+WHERE s.booked > 0 AND s.best_entry != '' AND s.person_id != '' AND s.at_risk / s.booked >= greatest(5 * m.m, 0.05);
 
 -- R18 supplier payment outside the usual payment-run weekdays (params.payment_weekdays, from the data).
 INSERT INTO signals_rules

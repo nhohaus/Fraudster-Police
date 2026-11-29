@@ -42,6 +42,15 @@ def run(dataset: str, only: str | None = None, quiet: bool = False) -> dict[str,
                 ch.command(stmt, settings={"join_use_nulls": 0})
             except Exception as e:
                 raise RuntimeError(f"{f.name}: {m.group(1) if m else stmt[:80]}: {e}") from e
+        if f.stem.startswith("10_rules"):
+            try:  # the target test on statements already held (free): R19t, and R19 dropped where it was missed
+                from .targets import apply_rules
+                done = apply_rules(dataset)
+                if not quiet:
+                    print(f"target test: {done}")
+            except Exception as e:  # noqa: BLE001 - no documents read yet in this dataset
+                if not quiet:
+                    print(f"target test skipped ({e})")
         if not quiet:
             print(f"{f.name} done ({time.time() - t0:.1f}s)")
     built = {r[0] for r in ch.query("SELECT name FROM system.tables WHERE database = currentDatabase()").result_rows}
