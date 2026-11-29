@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fraudster Police Demo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap">
+<style>
+/* VOICE work tool for auditors, calm and exact
+   IDEA an auditor's working papers: ledger-ruled sheets, red-pencil tick marks, blue pencil for open points
+   PICTURE the person sheet: score, status and the three criteria readable in one glance; then the money trail
+   COLOUR paper #F8FAF7, ledger rule #D5E4D7, binder green #1E4636, graphite #1F2421, audit red #B3261E, blue pencil #23589A
+   TYPE Archivo; wide cut for names and titles, tabular figures for money
+   LAYOUT green binder bar with five tabs; ruled tables; person sheet = header with score, glance strip, criteria, trail, signals beside documents */
+:root{color-scheme:light;--paper:#f8faf7;--white:#fff;--rule:#d5e4d7;--rule2:#e6efe7;--band:#1e4636;--ink:#1f2421;--mute:#56625a;--red:#1e4636;--redbg:#e4f0e8;--flag:#b3261e;--flagbg:#fbeceb;--blue:#23589a;--bluebg:#eaf1fa;--soft:#eef4ef;--okbg:#e4f0e8}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 "Archivo",system-ui,sans-serif;font-variation-settings:"wdth" 96;overflow-x:clip}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 max(16px,4vw)}
+header{background:var(--band);color:#fff}
+.bar{display:flex;align-items:flex-end;gap:24px;flex-wrap:wrap;padding-top:14px}
+.brand{font-weight:700;font-size:18px;font-variation-settings:"wdth" 118;padding-bottom:14px}
+nav{display:flex;gap:2px;flex-wrap:wrap}
+nav a{color:#d7e6dc;text-decoration:none;padding:10px 16px 12px;border-radius:6px 6px 0 0;font-weight:500;min-height:44px;display:flex;align-items:center}
+nav a:hover{color:#fff;background:rgb(255 255 255/.08)}
+nav a[aria-current=page]{background:var(--paper);color:var(--ink)}
+.meta{margin-left:auto;display:flex;gap:20px;padding-bottom:14px;font-size:14px;color:#cfe0d5;flex-wrap:wrap}
+.meta b{color:#fff;font-weight:600}
+main{padding-bottom:56px}
+.top{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin:28px 0 14px}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.05;letter-spacing:-.02em;margin:0;font-weight:700;font-variation-settings:"wdth" 118;text-wrap:balance}
+h2{font-size:19px;margin:0 0 10px;font-weight:650;font-variation-settings:"wdth" 110}
+.lede{color:var(--mute);margin:6px 0 0;max-width:62ch}
+.filters{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.f{border:1px solid var(--rule);background:var(--white);padding:8px 13px;min-height:44px;border-radius:4px;font-size:15px}
+.f[aria-pressed=true]{background:var(--band);border-color:var(--band);color:#fff}
+.find{border:1px solid var(--rule);background:var(--white);padding:10px 12px;font-size:16px;min-height:44px;border-radius:4px;width:min(260px,100%)}
+.sub{display:flex;gap:0;border-bottom:2px solid var(--rule);margin:0 0 20px}
+.sub a{padding:10px 16px;min-height:44px;color:var(--mute);text-decoration:none;font-weight:500;border-bottom:3px solid transparent;margin-bottom:-2px}
+.sub a[aria-current=page]{color:var(--ink);border-color:var(--band)}
+.sheet{background:var(--white);border:1px solid var(--rule);overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{font-weight:600;text-align:left;font-size:14px;color:var(--mute);padding:10px 14px;border-bottom:2px solid var(--rule);background:var(--soft);white-space:nowrap}
+td{padding:12px 14px;border-bottom:1px solid var(--rule2);vertical-align:middle}
+tr.go{cursor:pointer}
+tr.go:hover td{background:#f4f8f4}
+td.r,th.r{text-align:right}
+td small{display:block;color:var(--mute);font-size:14px}
+.tk{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:14px}
+.tk svg{width:22px;height:22px;flex:none}
+.ic .tk svg{width:26px;height:26px}
+.tk.y{color:var(--red)}.tk.q{color:var(--blue)}.tk.n{color:var(--mute)}
+.st{font-weight:600;white-space:nowrap;font-size:14px;padding:4px 8px;border-radius:3px;display:inline-block}
+.st.accuse{color:#fff;background:var(--band)}.st.open{color:var(--blue);background:var(--bluebg)}.st.weak{color:var(--mute);background:var(--soft)}.st.accused{color:var(--ink);background:transparent;border:1px solid var(--ink)}.st.none{color:var(--mute);background:transparent;border:1px dashed var(--rule)}
+.legend{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:var(--mute);margin-top:10px}
+.score{display:inline-flex;align-items:center;gap:8px}
+.score i{display:block;height:8px;background:var(--band);border-radius:2px}
+.score b{font-weight:600;font-variant-numeric:tabular-nums;min-width:2ch}
+.back{display:inline-block;margin-top:22px;color:var(--mute);min-height:44px;padding:10px 0}
+.phead{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px;align-items:end;margin:4px 0 18px}
+.phead h1{font-size:clamp(30px,4.6vw,46px)}
+.role{color:var(--mute);margin:6px 0 0}
+.big{display:grid;grid-template-columns:auto auto;gap:4px 14px;align-items:center}
+.big .n{font-size:56px;line-height:1;font-weight:700;font-variation-settings:"wdth" 112;font-variant-numeric:tabular-nums;grid-row:span 2}
+.big span{font-size:14px;color:var(--mute)}
+.big .n{color:var(--ink)}
+.seg{display:flex;gap:3px}.seg i{width:22px;height:8px;background:var(--rule)}.seg i.on{background:var(--band)}
+.glance{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--white);border:1px solid var(--rule);margin-bottom:16px}
+.glance div{padding:14px 16px;border-left:1px solid var(--rule)}
+.glance div:first-child{border-left:0}
+.glance>div>span:first-child{display:block;font-size:14px;color:var(--mute);margin-bottom:6px}
+.glance b{font-size:22px;font-weight:650;font-variation-settings:"wdth" 108}
+.glance .ticks{display:flex;gap:4px;align-items:center}.glance .ticks svg{width:26px;height:26px}
+.crit{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin-bottom:28px}
+.crit>div{padding:0 18px 4px 0;border-right:1px solid var(--rule);padding-left:18px}
+.crit>div:first-child{padding-left:0}.crit>div:last-child{border-right:0}
+.crit h3{display:flex;gap:8px;align-items:center;margin:0 0 2px;font-size:17px;font-weight:650}
+.crit h3 svg{width:26px;height:26px;flex:none}
+.crit .y h3 svg{color:var(--red)}.crit .q h3 svg{color:var(--blue)}.crit .n h3 svg{color:var(--mute)}
+.crit .hint{font-size:13px;color:var(--mute);margin:0 0 10px}
+.crit p{margin:0 0 10px;font-size:15px}
+.doc{border:1px solid var(--rule);background:var(--paper);padding:6px 10px;border-radius:3px;font-size:14px;min-height:36px;color:var(--blue);text-decoration:underline;text-underline-offset:3px;text-align:left;margin:0 6px 6px 0}
+.trail{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:8px 0 30px;border:1px solid var(--rule);background:var(--white)}
+.trail div{padding:12px 14px;border-left:1px solid var(--rule);position:relative}
+.trail div:first-child{border-left:0}
+.trail div:not(:last-child)::after{content:"";position:absolute;right:-7px;top:50%;width:12px;height:12px;background:var(--white);border-top:1px solid var(--rule);border-right:1px solid var(--rule);transform:translateY(-50%) rotate(45deg);z-index:1}
+.trail span{display:block;font-size:13px;color:var(--mute)}
+.trail b{font-weight:600;overflow-wrap:anywhere}
+.trail .hot{background:var(--redbg)}.trail .hot b{color:var(--red)}
+.cols{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:32px;margin-bottom:28px}
+.sig td{padding:10px 12px}
+.w{display:block;height:6px;background:var(--red);border-radius:2px;margin-top:6px}
+.dl{list-style:none;margin:0;padding:0;border-top:1px solid var(--rule)}
+.dl li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--rule2)}
+.dl li small{display:block;color:var(--mute);font-size:13px}
+.dl .doc{margin:0}
+.lnk{border:0;background:none;padding:0;color:var(--blue);text-decoration:underline;text-underline-offset:3px;font-size:15px;text-align:left;min-height:32px}
+.req{border:1px solid var(--blue);background:var(--white);color:var(--blue);padding:6px 10px;border-radius:3px;font-size:14px;min-height:36px;white-space:nowrap}
+.time{list-style:none;margin:0;padding:0}
+.time li{display:grid;grid-template-columns:110px minmax(0,1fr);gap:12px;padding:8px 0;border-bottom:1px solid var(--rule2)}
+.time li.k{font-weight:600}.time .num{color:var(--mute)}
+.alt{margin:0;padding:0;list-style:none}
+.alt li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;padding:8px 0;border-bottom:1px solid var(--rule2);font-size:15px}
+.alt li svg{width:20px;height:20px;margin-top:2px}
+.alt li.y svg{color:var(--red)}.alt li.q svg{color:var(--blue)}.alt li.n svg{color:var(--mute)}
+.act{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:0 0 26px}
+.act p{margin:0;font-size:14px;color:var(--mute)}
+.btn{border:1px solid var(--band);background:var(--white);color:var(--band);padding:11px 18px;min-height:44px;border-radius:4px;font-weight:600}
+.btn.main{background:var(--band);color:#fff}.btn.main:hover{background:#163729}
+.info{position:relative;display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;border:1px solid var(--mute);background:var(--white);color:var(--mute);font:600 10px/1 Georgia,serif;font-style:italic;padding:0;margin-left:4px;vertical-align:middle;flex:none}
+.info::after{content:attr(data-tip);position:absolute;left:50%;top:calc(100% + 8px);transform:translateX(-50%);width:max-content;max-width:240px;background:var(--ink);color:#fff;font:400 13px/1.4 "Archivo",sans-serif;font-style:normal;padding:8px 10px;border-radius:4px;display:none;pointer-events:none;z-index:9;text-align:left;white-space:normal}
+.info:hover::after,.info:focus-visible::after{display:block}
+@media(max-width:700px){.info::after{left:auto;right:-8px;transform:none;max-width:min(240px,80vw)}}
+.finding{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:28px;align-items:center;background:var(--white);border:1px solid var(--rule);border-left:8px solid var(--red);padding:32px 32px;margin:0 0 8px}
+.finding.plain,.finding.accused{border-left-color:var(--band)}.finding.open{border-left-color:var(--blue)}.finding.weak{border-left-color:var(--mute)}
+.finding.open span{color:var(--blue)}.finding.weak span{color:var(--mute)}
+.sec .dl{border-top:0}
+.finding span{display:block;font-size:14px;font-weight:600;color:var(--red);margin-bottom:8px}
+.finding.plain span{color:var(--band)}
+.finding p{margin:0;font-size:clamp(25px,3vw,36px);line-height:1.12;font-weight:700;letter-spacing:-.02em;font-variation-settings:"wdth" 108;max-width:28ch;text-wrap:balance}
+.finding span{font-size:20px!important;font-weight:700!important;letter-spacing:-.01em;margin-bottom:12px!important}
+.fa{display:flex;flex-direction:column;gap:8px;align-items:stretch}
+.sec{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:28px 0;border-top:1px solid var(--rule)}
+.sec:first-of-type{border-top:0}
+.sec>h2{margin:2px 0 0;font-size:17px}
+.sec .crit{margin:0}
+.sec .trail{margin:0}
+@media(max-width:860px){.sec{grid-template-columns:minmax(0,1fr);gap:10px}.finding{grid-template-columns:minmax(0,1fr)}}
+.src{display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center;font-size:14px;color:var(--mute);margin-top:10px}
+.fz{padding:2px 8px;border-radius:3px}
+.fz.urgent{background:var(--blue);color:#fff}.fz.urgent b{color:#fff}
+#units.low{background:#f5d76e;color:var(--ink);padding:2px 8px;border-radius:3px}#units.low b{color:var(--ink)}
+body.docked main.wrap{max-width:none;margin:0 calc(min(46vw,620px) + 24px) 0 0;padding-left:max(16px,3vw)}
+body.docked .crit{grid-template-columns:minmax(0,1fr)}
+body.docked .crit>div{border-right:0;border-bottom:1px solid var(--rule2);padding:12px 0}
+body.docked .crit>div:last-child{border-bottom:0}
+body.docked .finding{grid-template-columns:minmax(0,1fr);gap:16px}
+body.docked .finding p{font-size:26px}
+body.docked .sec{grid-template-columns:minmax(0,1fr)}
+body.docked .trail{grid-template-columns:repeat(2,minmax(0,1fr))}
+body.docked .trail div:nth-child(3){border-left:0}body.docked .trail div:nth-child(n+3){border-top:1px solid var(--rule)}body.docked .trail div:nth-child(2)::after{display:none}
+.dock{position:fixed;top:0;right:0;bottom:0;width:min(46vw,620px);background:var(--paper);border-left:1px solid var(--rule);z-index:15;display:flex;flex-direction:column;box-shadow:-8px 0 24px rgb(15 30 22/.08)}
+.doc[aria-pressed=true],.lnk[aria-pressed=true]{background:var(--bluebg);border-color:var(--blue)}
+.pnav{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}
+.pnav .back{margin:0}
+.pager{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--mute)}
+.pager button{border:1px solid var(--rule);background:var(--white);min-height:40px;padding:6px 12px;border-radius:4px;font-size:14px}
+.pager button:disabled{opacity:.4;cursor:default}
+.empty{padding:28px 16px;text-align:center;color:var(--mute)}
+.empty b{display:block;color:var(--ink);font-size:17px;margin-bottom:4px}
+.pending{background:var(--bluebg);border-left:3px solid var(--blue);padding:10px 14px;font-size:15px;margin:0}
+#demobar{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:40;background:var(--ink);color:#fff;border-radius:6px;padding:10px 12px 10px 18px;display:flex;align-items:center;gap:14px;width:min(760px,calc(100% - 24px));box-shadow:0 8px 24px rgb(0 0 0/.25)}
+#demobar[hidden]{display:none}
+#demobar p{margin:0;flex:1;font-size:15px}#demobar small{display:block;color:#b9c9be;font-size:13px}
+#demobar button{border:1px solid #5d6e63;background:transparent;color:#fff;min-height:40px;padding:6px 12px;border-radius:4px;font-size:14px}
+#demobar button.nx{background:#fff;color:var(--ink);border-color:#fff;font-weight:600}
+body.demo main{padding-bottom:120px}
+.chat{display:flex;flex-direction:column;height:100%}
+.msgs{flex:1;overflow:auto;padding:18px 20px;display:flex;flex-direction:column;gap:12px}
+.m{max-width:88%;padding:10px 14px;border-radius:8px;font-size:15px;line-height:1.45}
+.m.u{align-self:flex-end;background:var(--band);color:#fff;border-bottom-right-radius:2px}
+.m.a{align-self:flex-start;background:var(--white);border:1px solid var(--rule);border-bottom-left-radius:2px}
+.m.a ul{margin:6px 0 0;padding-left:18px}
+.m.t{color:var(--mute);font-style:italic}
+.chips{display:flex;gap:6px;flex-wrap:wrap;padding:0 20px 10px}
+.chip{border:1px solid var(--rule);background:var(--white);border-radius:999px;padding:6px 12px;font-size:14px;min-height:36px}
+.chip:hover{border-color:var(--band)}
+.cin{display:flex;gap:8px;padding:12px 20px 16px;border-top:1px solid var(--rule);background:var(--white)}
+.cin textarea{flex:1;resize:none;border:1px solid var(--rule);border-radius:4px;padding:10px;font:inherit;font-size:16px;min-height:44px;max-height:120px}
+.cnote{font-size:13px;color:var(--mute);padding:0 20px 8px}
+.track{position:relative;height:40px;border-left:1px solid var(--rule);border-right:1px solid var(--rule);background:linear-gradient(90deg,transparent calc(50% - .5px),var(--rule2) calc(50% - .5px),var(--rule2) calc(50% + .5px),transparent calc(50% + .5px))}
+.track::before{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px solid var(--rule)}
+.dot{position:absolute;top:50%;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;background:var(--band);border:2px solid var(--white);padding:0;box-shadow:0 0 0 1px var(--band)}
+.dot::before{content:"";position:absolute;inset:-14px;border-radius:50%}
+.dot:hover,.dot:focus-visible{transform:scale(1.3)}
+.info::before{content:"";position:absolute;inset:-12px}
+.axis{display:flex;justify-content:space-between;font-weight:400;font-size:12px;margin-top:2px}
+.ol{display:flex;justify-content:space-between;gap:12px;padding:2px 0}.ol .num{color:var(--mute)}
+table.org td{vertical-align:top}
+.map{min-height:320px;background:var(--white);border:1px solid var(--rule)}
+.sec.wide{grid-template-columns:minmax(0,1fr);gap:12px}
+.maplist{display:none;list-style:none;margin:0;padding:0}
+.maplist li{padding:10px 0;border-bottom:1px solid var(--rule2);font-size:15px}
+.maplist b{font-weight:600}.maplist em{font-style:normal;color:var(--mute)}
+.maplegend{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;color:var(--mute);margin-top:8px}
+.maplegend i{display:inline-block;width:22px;height:0;border-top:3px solid var(--band);vertical-align:middle;margin-right:6px}
+.maplegend i.a{border-top:2px solid var(--ink)}.maplegend i.r{border-top:2px dashed #9aa79f}
+.fa2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0;border:1px solid var(--rule);background:var(--white)}
+.fa2>div{padding:16px 18px}.fa2>div+div{border-left:1px solid var(--rule)}
+.fa2 h3{margin:0 0 10px;font-size:16px;display:flex;justify-content:space-between;gap:8px}.fa2 h3 small{font-weight:400;color:var(--mute);font-size:14px}
+.fa2 ul{list-style:none;margin:0;padding:0}
+.fa2 li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;padding:8px 0;border-top:1px solid var(--rule2);font-size:15px}
+.fa2 li:first-child{border-top:0}
+.fa2 li svg{width:20px;height:20px;margin-top:1px}
+.fa2 .y svg{color:var(--band)}.fa2 .q svg{color:var(--blue)}.fa2 .n svg{color:var(--mute)}
+.fa2 .lab{display:block;font-size:13px;color:var(--mute)}
+@media(max-width:700px){.fa2{grid-template-columns:minmax(0,1fr)}.fa2>div+div{border-left:0;border-top:1px solid var(--rule)}}
+.map .nl{font-size:14px;font-weight:600}.map .ns{font-size:12px;opacity:.85}.map .el{font-size:12.5px;fill:var(--mute);paint-order:stroke;stroke:var(--white);stroke-width:5px;stroke-linejoin:round}
+.sum1{display:flex;gap:10px 28px;align-items:center;flex-wrap:wrap;margin:-6px 0 18px;color:var(--mute);font-size:15px}
+.sum1 b{color:var(--ink);font-weight:650;font-size:17px}
+.asklink{border:0;background:none;color:var(--blue);text-decoration:underline;text-underline-offset:3px;font-size:15px;min-height:40px;padding:0 4px}
+.ev{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:0;border:1px solid var(--rule);background:var(--white)}
+.evl{padding:4px 20px}.evr{padding:16px 20px;border-left:1px solid var(--rule);background:#fbfcfa}
+.cr{padding:14px 0;border-top:1px solid var(--rule2)}.cr:first-child{border-top:0}
+.cr h3{display:flex;gap:8px;align-items:center;margin:0 0 4px;font-size:17px;font-weight:650}
+.cr h3 svg{width:24px;height:24px;flex:none}.cr.y h3 svg{color:var(--band)}.cr.q h3 svg{color:var(--blue)}.cr.n h3 svg{color:var(--mute)}
+.cr p{margin:0 0 8px;font-size:15px}
+.evr h3{margin:0 0 10px;font-size:17px;display:flex;justify-content:space-between;gap:8px;align-items:baseline}.evr h3 small{font-weight:400;color:var(--mute);font-size:14px}
+.evr ul{list-style:none;margin:0;padding:0}
+.evr li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;padding:9px 0;border-top:1px solid var(--rule2);font-size:15px}.evr li:first-child{border-top:0}
+.evr li svg{width:20px;height:20px}.evr .y svg{color:var(--band)}.evr .q svg{color:var(--blue)}.evr .n svg{color:var(--mute)}
+.evr .lab{display:block;font-size:13px;color:var(--mute)}
+.dsec{display:block}.dsec>summary{list-style:none;cursor:pointer;font-size:17px;font-weight:650;font-variation-settings:"wdth" 110;display:flex;align-items:center;gap:8px;min-height:44px}
+.dsec>summary::-webkit-details-marker{display:none}
+.dsec>summary svg{width:18px;height:18px}
+.dsec.flags>summary{color:var(--flag)}
+.chev{width:9px;height:9px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg);margin-left:6px;transition:transform .15s}
+.dsec[open] .chev{transform:rotate(45deg)}
+.dsec>div{margin-top:12px}
+body.docked .ev{grid-template-columns:minmax(0,1fr)}body.docked .evr{border-left:0;border-top:1px solid var(--rule)}
+@media(max-width:860px){.ev{grid-template-columns:minmax(0,1fr)}.evr{border-left:0;border-top:1px solid var(--rule)}}
+.sortsel{border:1px solid var(--rule);background:var(--white);min-height:44px;padding:8px 10px;border-radius:4px;font-size:15px}
+.story{margin-top:16px;padding-top:16px;border-top:1px solid var(--rule);font-size:17px;line-height:1.6;color:var(--ink);max-width:72ch}
+.note{background:var(--bluebg);padding:12px 14px;border-left:3px solid var(--blue);font-size:15px;margin:0 0 22px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
+.pol{border-top:1px solid var(--rule)}
+.pol>div{display:grid;grid-template-columns:240px minmax(0,1fr);gap:18px;padding:14px 0;border-bottom:1px solid var(--rule)}
+.pol b{font-weight:650}.pol small{display:block;color:var(--mute);font-size:13px}
+.pol ul{margin:0;padding-left:18px}.pol li{margin:2px 0}
+.cov i{display:block;height:8px;background:var(--rule);border-radius:2px;width:120px;overflow:hidden}
+.cov i b{display:block;height:100%;background:var(--band)}
+.flag{color:var(--flag);font-weight:600;font-size:14px;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.flag svg,.rf svg{width:15px;height:15px;flex:none}
+.rf{color:var(--flag);display:inline-flex;align-items:center;gap:6px}
+.sig td:first-child{color:var(--flag);font-weight:500}
+.sig .num{color:var(--flag);font-weight:600}
+.sec.flags>h2{color:var(--flag);display:flex;align-items:center;gap:8px;align-self:start}
+.sec.flags>h2 svg{width:18px;height:18px}
+.scrim{position:fixed;inset:0;background:rgb(15 30 22/.45);z-index:20}
+.panel{position:fixed;top:0;right:0;bottom:0;width:min(540px,100%);background:var(--paper);z-index:21;display:flex;flex-direction:column;box-shadow:-1px 0 0 var(--rule)}
+.dlg{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(500px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;background:var(--paper);z-index:21;padding:22px;border-top:4px solid var(--band)}
+.ph{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 20px;background:var(--white);border-bottom:1px solid var(--rule)}
+.ph h2{margin:0}.pb{padding:20px;overflow:auto}
+.x{border:1px solid var(--rule);background:var(--white);width:44px;height:44px;border-radius:4px;font-size:22px;line-height:1;flex:none}
+.paperdoc{background:var(--white);border:1px solid var(--rule);padding:16px;font-size:14px}
+.paperdoc table{font-size:14px}.paperdoc td,.paperdoc th{padding:6px 8px}
+.paperdoc .hl{box-shadow:inset 3px 0 0 var(--red);background:var(--redbg);padding:4px 8px}
+.paperdoc tr.hl td{background:var(--redbg)}
+.steps{display:flex;gap:6px;margin:12px 0 16px}.steps i{flex:1;height:4px;background:var(--rule)}.steps i.on{background:var(--band)}
+.field{display:grid;gap:6px;margin:12px 0}.field select{padding:10px;border:1px solid var(--rule);background:var(--white);min-height:44px;font-size:16px;border-radius:4px}
+.checklist{list-style:none;margin:0;padding:0}.checklist li{display:grid;grid-template-columns:24px minmax(0,1fr);gap:8px;padding:6px 0}.checklist svg{width:22px;height:22px;color:var(--red)}
+.btns{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 18px;border-radius:4px;z-index:30;font-size:15px;max-width:calc(100% - 32px)}
+@media(prefers-reduced-motion:no-preference){.panel{animation:slide .18s ease-out}@keyframes slide{from{transform:translateX(30px);opacity:0}}}
+@media(max-width:960px){.cols,.grid2{grid-template-columns:minmax(0,1fr)}.glance{grid-template-columns:minmax(0,1fr)}.glance div{border-left:0!important;border-top:1px solid var(--rule)}.glance div:first-child{border-top:0}}
+@media(max-width:700px){.meta{margin-left:0;width:100%}.phead{grid-template-columns:minmax(0,1fr)}.crit{grid-template-columns:minmax(0,1fr)}.crit>div{border-right:0;border-bottom:1px solid var(--rule);padding-left:0}.trail{grid-template-columns:minmax(0,1fr)}.trail div{border-left:0;border-top:1px solid var(--rule)}.trail div:first-child{border-top:0}.trail div:not(:last-child)::after{right:auto;left:20px;top:auto;bottom:-7px;transform:rotate(135deg)}.hide-s{display:none}.find{width:100%}th,td{padding:10px 8px}.pol>div{grid-template-columns:minmax(0,1fr);gap:4px}}
+</style>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand">Fraudster Police</div>
+  <nav aria-label="Sections">
+    <a href="#investigation" data-v="investigation">Investigation</a>
+    <a href="#leads" data-v="leads">Leads</a>
+    <a href="#ledger" data-v="ledger">Ledger</a>
+    <a href="#company" data-v="company">Company</a>
+    <a href="#review" data-v="review">Review</a>
+  </nav>
+  
+</div></header>
+<main class="wrap" id="app"></main>
+<div id="layer"></div>
+<div id="demobar" hidden></div>
+<script>
+{
+const T={
+ y:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 13.2c1.6.9 3 2.4 4.4 4.6C10.6 11.6 14.6 7 20.5 4.2"/></svg>',
+ q:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M9.8 9.6a2.3 2.3 0 1 1 3.2 2.1c-.6.3-1 .8-1 1.4v.5M12 16.6v.1"/></svg>',
+ n:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6.5c4 3.6 8 7.4 12 11M17.6 6c-3.8 3.9-7.6 8-11.4 12"/></svg>'
+};
+const FLAG='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 21V4h1.6l.4 1H19l-2.6 5 2.6 5H8v6z"/></svg>';
+const WORD={y:'Documented',q:'Open',n:'Not found'};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=n=>Number(n).toLocaleString('en-US',{maximumFractionDigits:0});
+const fmt2=n=>Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const tick=(k,label)=>`<span class="tk ${k}">${T[k]}<span>${label||WORD[k]}</span></span>`;
+const ST={accuse:'Ready to accuse',open:'Needs a document',weak:'Evidence insufficient',accused:'Accused',none:'Not investigated'};
+const CRIT=[['act','Own act on record','Requested, approved, changed or created something personally'],['money','Money traced to the person','Own account, address, household or company'],['hide','Concealment','Altered records, bypassed controls, deflected queries']];
+const SHORT={act:'Own act',money:'Money traced',hide:'Concealment'};
+const DOCS={
+ vch:['Supplier change history, Vexford Security','GJ-2025-0016131','<table><tr><th>Date</th><th>Changed by</th><th>Field</th><th>New value</th></tr><tr><td class="num">14 Jan 2025</td><td>Ana P. Wexley</td><td>Address</td><td>New office</td></tr><tr class="hl"><td class="num">4 Mar 2025</td><td>Callum E. Northwood</td><td>Bank account</td><td class="num">ACCT-779773792037</td></tr></table>'],
+ ah:['Account holder, ACCT-779773792037','GJ-2025-0016131','<p>Holder: Ruth A. Northwood</p><p class="hl">Address: 12 Mill Lane, Wexcombe. Same address as Callum E. Northwood in his personnel file.</p><p>Opened 27 Feb 2025</p>'],
+ inv:['Paid invoices, Vexford Security','GJ-2025-0035317','<table><tr><th>Invoice</th><th>Paid</th><th style="text-align:right">Amount</th></tr><tr><td>IN402865</td><td class="num">30 Oct 2025</td><td class="num" style="text-align:right">864.95</td></tr><tr class="hl"><td>IN402865R</td><td class="num">13 Nov 2025</td><td class="num" style="text-align:right">864.95</td></tr></table>'],
+ mail:['Correspondence, AP query','GJ-2025-0016995','<p><b>AP clerk, 2 Apr 2025:</b> Vexford invoice IN917880 looks like one we paid in March. Should I hold it?</p><p class="hl"><b>Callum E. Northwood, 2 Apr 2025:</b> It is a reissue. Please pay it today.</p>'],
+ hire:['Employee record, Kenji W. Everford','GJ-2025-0015702','<p class="hl">Created by Lucas K. Fairmore, 28 Apr 2025</p><p>Hiring approval: none on file</p>'],
+ pay:['Payee setup, ACCT-551908274410','GJ-2025-0015702','<p class="hl">First payment: salary of Lucas K. Fairmore, Jan 2025</p><p>Later payments: salary of Kenji W. Everford, from May 2025</p>'],
+ ts:['Timesheets, May to Dec 2025','GJ-2025-0019413','<p class="hl">Kenji W. Everford and Wei T. Cromwood submit identical hours every week.</p>'],
+ claim:['Claims and receipts, Emil K. Merwood','GJ-2025-0016270','<table><tr><th>Claim</th><th style="text-align:right">Claimed</th><th style="text-align:right">Receipt</th></tr><tr class="hl"><td>Hotel, Leeds</td><td class="num" style="text-align:right">482.00</td><td class="num" style="text-align:right">148.20</td></tr><tr><td>Client dinner</td><td class="num" style="text-align:right">496.50</td><td class="num" style="text-align:right">212.75</td></tr></table>'],
+ ap:['Correspondence, claim EXP-20514','GJ-2025-0016270','<p><b>AP, 3 Jun 2025:</b> The receipt total differs from the claim.</p><p class="hl"><b>Emil K. Merwood:</b> The amounts are as submitted.</p>'],
+ wire:['Payee setup, Lorford Counsel','GJ-2025-0003311','<p class="hl">Account first used for the salary of Clara N. Merwell</p><p>Set up by Clara N. Merwell, 9 Jan 2025. Not on the supplier list.</p>'],
+ jr:['Manual journal, Lorford Counsel','GJ-2025-0003311','<p>Keyed by Clara N. Merwell. Memo: monthly retainer, Lorford Counsel.</p>'],
+ sev:['Payslip, Clara Y. Whitson, Aug 2025','GJ-2025-0026101','<p class="hl">Pay type: regular salary.</p><p>Final pay was 25 Jul 2025.</p>'],
+ appr:['Approval log, Cambar Agency payments','GJ-2025-0014883','<p>Approved by Kofi D. Mercombe. Limit 50,000; amount 61,200.</p><p class="hl">Payee: Cambar Agency, supplier since 2019, account unchanged.</p>'],
+ trip:['Trip log, Leslie K. Dunman','GJ-2025-0012040','<p class="hl">Each allowance matches a logged service visit at the daily rate of 480.</p>'],
+ hol:['Account holder, ACCT-872223470767','GJ-2025-0004503','<p>Holder: Holwood Fasteners Inc</p><p class="hl">Matches the supplier master since 2021. No change in 2025.</p>'],
+ win:['Personnel file, Mei T. Winwood','GJ-2025-0033542','<p class="hl">Severance agreed for three months, signed by HR on 20 Aug 2025.</p>']
+};
+const PEOPLE=[
+ {id:'p-00019',story:'Callum E. Northwood changed the bank details of the supplier Vexford Security to an account held by Ruth A. Northwood at his home address, then had accounts payable pay 21 Vexford invoices a second time under altered numbers, sending USD 89,913 to his household between March and November 2025. When a clerk queried a duplicate, he told her it was a reissue and to pay it the same day.',name:'Callum E. Northwood',title:'Department manager',dept:'Production',score:96,status:'accuse',scheme:'Duplicate supplier invoices',amt:89913,
+  sum:'Paid 21 invoices twice into his household\'s bank account.',
+  act:['y','Changed Vexford Security\'s bank details himself on 4 March 2025, and told AP to pay a flagged duplicate.',['vch','mail']],
+  money:['y','The new account belongs to Ruth A. Northwood, registered at his home address.',['ah']],
+  hide:['y','Each duplicate carries the original number plus "R" or "-1", which passes the duplicate check.',['inv']],
+  trail:['Bnron operating account','21 second payments','ACCT-779773792037','Ruth A. Northwood, same household'],
+  sig:[['Same invoice paid twice',21,35],['Supplier bank details changed',1,30],['Paid faster than normal',9,5]],
+  ent:[['GJ-2025-0016131','4 Mar 2025','Vexford Security, invoice IN917880',1433.59,1],['GJ-2025-0035317','13 Nov 2025','Vexford Security, invoice IN402865R',864.95,1],['GJ-2025-0016995','2 Apr 2025','Vexford Security, invoice IN917880R',1433.59,1],['GJ-2025-0024512','7 Aug 2025','Vexford Security, invoice IN612394R',2210.10,0]],
+  time:[['27 Feb 2025','Account opened at his home address'],['4 Mar 2025','Changes the supplier\'s bank account',1],['2 Apr 2025','Tells AP a duplicate is a reissue',1],['13 Nov 2025','Last of 21 duplicate payments']],
+  alt:[['y','The AP clerk keyed the invoices, but on his written instruction.'],['y','None of the 21 duplicates was voided or refunded.'],['y','The supplier never asked for the bank change.']]},
+ {id:'p-00343',story:'Lucas K. Fairmore created payroll records for two people who were never hired, Kenji W. Everford and Wei T. Cromwood, and had their salaries of USD 128,101 net paid from May 2025 to January 2026 into accounts linked to him, one of which had first received his own salary. Both records submit identical timesheets and are paid well above the usual rate for their jobs.',name:'Lucas K. Fairmore',title:'HR business partner',dept:'People',score:93,status:'accuse',scheme:'Ghost employees',amt:128101,
+  sum:'Put two people who were never hired on payroll and kept their pay.',
+  act:['y','Created both employee records. No hiring approval exists for either.',['hire']],money:['y','One of the two payee accounts first received his own salary.',['pay']],hide:['y','Identical timesheets and pay far above the job\'s usual rate.',['ts']],
+  trail:['Payroll','18 payslips','ACCT-551908274410','Lucas K. Fairmore'],
+  sig:[['Pay far above job rate',18,35],['New starter without hiring approval',2,30]],
+  ent:[['GJ-2025-0015702','27 May 2025','Salary, Kenji W. Everford',7478.09,1],['GJ-2025-0019413','25 Jun 2025','Salary, Wei T. Cromwood',10769.95,1]],
+  time:[['28 Apr 2025','Creates two employee records',1],['27 May 2025','First salaries paid'],['26 Jan 2026','Still on payroll']],
+  alt:[['y','Payroll staff only ran the monthly payroll.'],['y','Neither person appears in any building access log.']]},
+ {id:'p-00293',story:'Clara N. Merwell set up Lorford Counsel, a law firm that is not on the supplier list, as a payee and booked a monthly retainer through manual journals, paying USD 54,200 over twelve months into an account that had first received her own salary. No contract with the firm exists in the company records.',name:'Clara N. Merwell',title:'General ledger accountant',dept:'Finance',score:88,status:'accuse',scheme:'Payments to an unlisted payee',amt:54200,
+  sum:'Paid a fake law-firm retainer into her own salary account.',
+  act:['y','Set up the payee and keyed all twelve payments.',['wire','jr']],money:['y','The payee account first received her own salary.',['wire']],hide:['y','The payee bypasses the supplier list and its checks.',['wire']],
+  trail:['Manual journals','12 payments','ACCT-440187322911','Clara N. Merwell'],sig:[['Payment outside accounts payable',12,25],['Payee not on supplier list',1,20]],
+  ent:[['GJ-2025-0003311','31 Jan 2025','Lorford Counsel, monthly retainer',4516.67,1],['GJ-2025-0041120','31 Dec 2025','Lorford Counsel, monthly retainer',4516.67,0]],
+  time:[['9 Jan 2025','Sets up the payee',1],['31 Jan 2025','First payment'],['31 Dec 2025','Twelfth payment']],alt:[['y','No contract with Lorford Counsel in the company records.']]},
+ {id:'p-00339',story:'Emil K. Merwood submitted 31 expense claims in 2025 that exceed their receipts by USD 7,840 in total, most kept just under the 500 second-approval limit. When accounts payable pointed out that a receipt total differed from the claim, he replied that the amounts were as submitted and was reimbursed in full.',name:'Emil K. Merwood',title:'Department manager',dept:'Test and qualification',score:74,status:'accuse',scheme:'Expense claims above receipts',amt:7840,
+  sum:'Claimed more than his receipts show on 31 expense claims.',
+  act:['y','Submitted every claim himself.',['claim']],money:['y','Reimbursed to his own salary account.',['claim']],hide:['y','When AP flagged a mismatch, he replied that the amounts were as submitted.',['ap']],
+  trail:['Expense payments','31 claims','His salary account','Emil K. Merwood'],sig:[['Claim just under 500',22,10],['Claim above receipt',31,30]],
+  ent:[['GJ-2025-0016270','3 Jun 2025','Claim EXP-20514, hotel Leeds',482,1]],
+  time:[['12 Mar 2025','First claim above its receipt'],['3 Jun 2025','AP flags a mismatch; he insists',1]],alt:[['y','Receipts are legible; totals are not in doubt.']]},
+ {id:'p-00198',story:'Clara Y. Whitson received her final pay in July 2025, yet six further regular salaries of USD 31,910 were paid from August 2025 to January 2026, not as severance. She is only the payee; the change history of her payroll record will show who kept it active and the account holder record whose account received the money.',name:'Clara Y. Whitson',title:'Production technician, left July 2025',dept:'Production',score:71,status:'open',scheme:'Leaver kept on payroll',amt:31910,
+  sum:'Six salaries paid after she left; who kept her active is unknown.',
+  act:['q','Unknown until the change history of her record is requested.',[]],money:['q','Unknown until the account holder is requested.',[]],hide:['y','Paid as regular salary, not as severance.',['sev']],
+  trail:['Payroll','6 payslips after leaving','Account not yet known','Person not yet known'],sig:[['Paid after final pay',6,35]],
+  ent:[['GJ-2025-0026101','25 Aug 2025','Salary, Clara Y. Whitson',5417.76,0],['GJ-2026-0044202','26 Jan 2026','Salary, Clara Y. Whitson',5265.47,0]],
+  time:[['25 Jul 2025','Final pay'],['25 Aug 2025','Regular salary paid again',1],['26 Jan 2026','Sixth payment']],
+  alt:[['q','Being paid is not involvement. The case is against whoever acted.']]},
+ {id:'p-00197',story:'Kofi D. Mercombe approved 14 payments to Cambar Agency above his 50,000 limit in 2025, totalling USD 61,200 more than he may approve. Cambar Agency is a supplier since 2019 with an unchanged bank account, and nothing links the money to him, so this is a control breach rather than fraud.',name:'Kofi D. Mercombe',title:'Finance manager',dept:'Finance',score:38,status:'weak',scheme:'Approvals above his limit',amt:61200,
+  sum:'Approved above his limit, but no money reaches him.',
+  act:['y','Approved 14 payments above 50,000.',['appr']],money:['n','No account, address or company of his is involved.',[]],hide:['n','The approvals are logged in the normal way.',[]],
+  trail:['Operating account','14 approved payments','Cambar Agency, a real supplier','No link to him'],sig:[['Approved above limit',14,35],['Self-approved entry',3,5]],
+  ent:[['GJ-2025-0014883','16 May 2025','Cambar Agency, payment',61200,1]],time:[['16 May 2025','First approval above his limit']],
+  alt:[['n','He approves most finance entries; volume explains the breaches.'],['n','In the practice round a case like this was ruled wrong.']]},
+ {id:'p-00115',story:'Leslie K. Dunman claimed 24 travel allowances in 2025 just below the 500 approval limit, USD 5,960 in total. Each one matches a logged service visit at the fixed daily rate of 480, which explains why the amounts sit just under the limit.',name:'Leslie K. Dunman',title:'Field service technician',dept:'Field service',score:22,status:'weak',scheme:'Allowances just under 500',amt:5960,
+  sum:'Allowances just under 500, each matched by a real service trip.',
+  act:['y','Submitted the claims.',[]],money:['y','Paid to her own account, as allowances are.',[]],hide:['n','Every claim matches a logged trip.',['trip']],
+  trail:['Expense payments','24 allowances','Her salary account','Leslie K. Dunman'],sig:[['Claim just under 500',24,10]],
+  ent:[['GJ-2025-0012040','14 Apr 2025','Allowance, service visit',480,1]],time:[['Jan to Dec 2025','Monthly allowances']],alt:[['n','The daily rate of 480 lands under 500 by design.']]},
+ {id:'p-00326',name:'Cyrus C. Halworth',title:'General ledger accountant',dept:'Finance',score:85,status:'accused',scheme:'Payments to an unlisted payee',amt:47300,sig:[['Payment outside accounts payable',9,25],['Payee address differs from registry',1,30]],ent:[['GJ-2025-0007115','14 Mar 2025','Jorbrook Architects, design fee',5255.55,1]]},
+ {id:'p-01276',name:'Aisha V. Blackwick',title:'Accounts payable specialist',dept:'Finance',score:44,status:'none',sig:[['Split purchases under 50,000',49,15],['Paid faster than normal',31,5]],
+  ent:[['GJ-2025-0007439','13 Mar 2025','Zimgate Bearings, invoice 614295',49637,0],['GJ-2025-0037675','25 Nov 2025','Zimgate Bearings, invoice 928746',49438,0]]},
+ {id:'p-00216',name:'Holwood Fasteners Inc',title:'Supplier',dept:'Fasteners',score:41,status:'none',sig:[['Same invoice paid twice',8,35]],
+  ent:[['GJ-2025-0004503','20 Mar 2025','Holwood Fasteners, invoice IN241699-1',10028.23,1],['GJ-2025-0024512','7 Aug 2025','Holwood Fasteners, invoice IN612394R',17001.47,0]],docs:['hol']},
+ {id:'p-00288',name:'Mei T. Winwood',title:'Production technician, left Aug 2025',dept:'Production',score:36,status:'none',sig:[['Paid after final pay',3,35]],
+  ent:[['GJ-2025-0033542','27 Oct 2025','Severance, Mei T. Winwood',4175.02,1]],docs:['win']},
+ {id:'p-00192',name:'Dana H. Radton',title:'Stores operative',dept:'Plant stores',score:29,status:'none',sig:[['Large stock write-off',1,20]],ent:[['GJ-2025-0041828','31 Dec 2025','Stock count adjustment, site 7',17327.04,0]]}
+];
+PEOPLE.sort((a,b)=>b.score-a.score).forEach((p,i)=>p.rank=i+1);
+const byId=id=>PEOPLE.find(p=>p.id===id);
+const CASES=['p-00019','p-00343','p-00293','p-00339','p-00198','p-00197','p-00115'].map(byId);
+const SRC=['Accounts Payable','Cash Disbursements','Payroll','Expense Claims','General','Sales'];
+const SUP=['Zimgate Bearings LLC','Holwood Fasteners Inc','Grenway Alloys Ltd','Torwick Power Systems','Havway Optics Ltd','Junbar Optics LLC'];
+const KEY=['Aisha V. Blackwick','Mei P. Hartson','Clara N. Merwell','Cyrus C. Halworth'];
+let seed=7;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+const LEDGER=Array.from({length:36},(_,i)=>{const s=SRC[Math.floor(rnd()*SRC.length)];const d=new Date(Date.UTC(2025,0,3+Math.floor(i*10)));
+ const m=s==='Payroll'?'Salary, employee '+(140000+Math.floor(rnd()*9e5)):s==='Expense Claims'?'Claim EXP-'+(20000+i*13):s==='Sales'?'Invoice INV-'+(40000+i*7):SUP[Math.floor(rnd()*SUP.length)];
+ return {id:'GJ-2025-'+String(1200+i*1103).padStart(7,'0'),date:d.toISOString().slice(0,10),src:s,memo:m,by:s==='Payroll'?'Payroll run':s==='Expense Claims'?'Expense system':s==='Sales'?'Billing system':KEY[Math.floor(rnd()*4)],amt:Math.round(rnd()*4800000)/100+120,flag:'',who:''}});
+[[2,'GJ-2025-0016131','2025-03-04','Accounts Payable','Vexford Security LLC, invoice IN917880',1433.59,'Mei P. Hartson','Same invoice paid twice','p-00019'],
+ [9,'GJ-2025-0003311','2025-01-31','General','Lorford Counsel, monthly retainer',4516.67,'Clara N. Merwell','Payee not on supplier list','p-00293'],
+ [14,'GJ-2025-0015702','2025-05-27','Payroll','Salary, Kenji W. Everford',7478.09,'Payroll run','Pay far above job rate','p-00343'],
+ [20,'GJ-2025-0026101','2025-08-25','Payroll','Salary, Clara Y. Whitson',5417.76,'Payroll run','Paid after final pay','p-00198'],
+ [26,'GJ-2025-0037675','2025-11-25','Accounts Payable','Zimgate Bearings LLC, invoice 928746',49438,'Aisha V. Blackwick','Split purchase under 50,000','p-01276'],
+ [31,'GJ-2025-0041828','2025-12-31','General','Stock count adjustment, site 7',17327.04,'Clara N. Merwell','Large stock write-off','p-00192']
+].forEach(([i,id,date,src,memo,amt,by,flag,who])=>Object.assign(LEDGER[i],{id,date,src,memo,amt,by,flag,who}));
+const POLICIES=[['Delegation of authority','Finance, effective Jan 2024',['Approvals follow the limits by job title below.','Nobody approves an entry they keyed.'],'company/policy-doa.pdf'],
+ ['Procurement','Procurement, effective Mar 2023',['Purchases above 50,000 need a tender.','Orders may not be split to stay under a limit.'],'company/policy-proc.pdf'],
+ ['Payroll','People, effective Jan 2024',['A new employee needs an approved hire.','Final pay ends all regular salary.'],'company/policy-pay.pdf'],
+ ['Expenses','Finance, effective Jan 2024',['Claims above 500 need a second approval.','Every claim needs a receipt for the full amount.'],'company/policy-exp.pdf'],
+ ['Supplier master data','Finance, effective Jun 2023',['Bank changes need a call-back to the supplier.','Changes are made by accounts payable only.'],'company/policy-vendor.pdf']];
+const LIMITS=[['Chief executive officer','Unlimited'],['Chief financial officer','Unlimited'],['Financial controller','250,000'],['Finance manager','50,000'],['Payroll manager','50,000'],['Department manager','10,000'],['Buyer','5,000']];
+const RIGHTS=[['Change supplier bank details','Accounts payable'],['Create employee records','HR business partners, payroll'],['Change payroll status','HR business partners, payroll'],['Set up payees for manual payments','General ledger accountants'],['Approve journals','Finance manager and above']];
+const DEPTS=[['Finance',64,['p-00293','p-00326','p-01276','p-00197']],['Production',812,['p-00019','p-00198','p-00288']],['People',22,['p-00343']],['Test and qualification',140,['p-00339']],['Plant stores',58,['p-00192']],['Field service',210,['p-00115']],['Sales',96,[]]];
+const COVER=[['Billing schemes',14,11,2,1,'Holwood Fasteners, duplicate payments'],['Payroll schemes',9,8,2,0,'Mei T. Winwood, paid after leaving'],['Expense schemes',12,7,1,0,'Kenji D. Oakley, repeated claims'],['Payments outside AP',6,6,1,1,'Every target examined'],['Conflicts of interest',8,5,0,1,'Wei H. Fenton, supplier interest'],['Revenue and reporting',10,4,0,1,'Site 7 stock write-off'],['Inventory',4,1,0,0,'Dana H. Radton, stock count']];
+const SENT=[['Cyrus C. Halworth','Payments to an unlisted payee','09:48','Lucas','Nicolas'],['Mara T. Elbridge','Supplier owned by an employee','10:21','Nicolas','Lucas'],['Jon V. Askwith','Sales booked to reach a bonus','10:40','Anna','Lucas']];
+
+const app=document.getElementById('app'),layer=document.getElementById('layer');
+let nav=null,units=62;const pending={};
+function updUnits(){const u=document.getElementById('units');if(!u)return;u.innerHTML=`Units <b class="num">${units} of 120</b>`;u.classList.toggle('low',units>=108)}
+function request(id){if(pending[id])return;pending[id]=new Date().toTimeString().slice(0,5);units++;updUnits();render();toast('Requested. Documents usually arrive within a minute.')}
+let sortBy='status';
+let fCase='all',fLead='all',qLead='',fLedger='flagged',qLedger='',from='investigation';
+const status=s=>`<span class="st ${s}">${ST[s]}</span>`;
+const scoreBar=s=>`<span class="score"><i style="width:${Math.round(s*.7)}px"></i><b>${s}</b></span>`;
+function links(){app.querySelectorAll('[data-p]').forEach(r=>{const go=()=>{location.hash=r.dataset.p};r.onclick=go;r.onkeydown=e=>{if(e.key==='Enter')go()}})}
+function keepFocus(id,fn){const q=document.getElementById(id);q.oninput=()=>{fn(q.value);const p=q.selectionStart;render();const n=document.getElementById(id);n.focus();n.setSelectionRange(p,p)}}
+
+function vInvestigation(){
+ const n=k=>CASES.filter(c=>k==='all'||c.status===k).length;
+ const ORD={accuse:0,open:1,weak:2};const list=CASES.filter(c=>fCase==='all'||c.status===fCase).sort((a,b)=>sortBy==='amount'?b.amt-a.amt:sortBy==='score'?b.score-a.score:ORD[a.status]-ORD[b.status]||b.score-a.score);
+ app.innerHTML=`<div class="top"><div><h1>Cases</h1></div>
+ <div class="filters" role="group" aria-label="Filter cases">${[['all','All'],['accuse','Ready'],['open','Needs a document'],['weak','Insufficient']].map(([k,l])=>`<button class="f" data-f="${k}" aria-pressed="${fCase===k}">${l} <span class="num">${n(k)}</span></button>`).join('')}<label for="sb" style="position:absolute;left:-9999px">Sort cases</label><select class="sortsel" id="sb">${[['status','Sort by status'],['amount','Sort by amount'],['score','Sort by fraud score']].map(([v,l])=>`<option value="${v}" ${sortBy===v?'selected':''}>${l}</option>`).join('')}</select></div></div>
+ <div class="sheet"><table><thead><tr><th>Person</th><th class="hide-s">Scheme</th><th class="r">Amount</th>${CRIT.map(c=>`<th>${SHORT[c[0]]}${info(c[2])}</th>`).join('')}<th>Status</th></tr></thead><tbody>
+ ${list.map(c=>`<tr class="go" tabindex="0" data-p="${c.id}"><td><b>${esc(c.name)}</b><small>${esc(c.title)}</small></td><td class="hide-s"><b style="font-weight:600">${esc(c.scheme)}</b><small>${esc(c.sum)}</small></td><td class="r num">${fmt(c.amt)}</td>
+ ${['act','money','hide'].map(k=>`<td class="ic"><span class="tk ${c[k][0]}" role="img" aria-label="${WORD[c[k][0]]}">${T[c[k][0]]}</span></td>`).join('')}<td>${status(c.status)}</td></tr>`).join('')||`<tr><td colspan="7"><div class="empty"><b>No cases with this status</b>Open a lead with a high score to build one.</div></td></tr>`}</tbody></table></div>
+ <p class="legend">${tick('y')}${tick('q')}${tick('n')}<span>Sample data for the demo.</span></p>`;
+ app.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{fCase=b.dataset.f;render()});document.getElementById('sb').onchange=e=>{sortBy=e.target.value;render()};links();
+}
+
+function vLeads(){
+ const inv=p=>p.status!=='none';
+ const list=PEOPLE.filter(p=>(fLead==='all'||(fLead==='in'?inv(p):!inv(p)))&&(p.name+p.title+p.dept).toLowerCase().includes(qLead.toLowerCase()));
+ app.innerHTML=`<div class="top"><div><h1>Leads</h1></div>
+ </div>
+ <div class="filters" style="margin-bottom:12px"><input class="find" id="lq" type="search" placeholder="Search name, position or department" aria-label="Search leads" value="${esc(qLead)}" style="width:min(380px,100%)"><button class="f" data-l="all" aria-pressed="${fLead==='all'}">All</button><button class="f" data-l="in" aria-pressed="${fLead==='in'}">In investigation</button><button class="f" data-l="out" aria-pressed="${fLead==='out'}">Not investigated</button></div>
+ <div class="sheet"><table><thead><tr><th class="r">Rank</th><th>Lead</th><th>Fraud score</th><th class="hide-s">Top red flag</th><th>Status</th></tr></thead><tbody>
+ ${list.map(p=>`<tr class="go" tabindex="0" data-p="${p.id}"><td class="r num">${p.rank}</td><td><b>${esc(p.name)}</b><small>${esc(p.title)}, ${esc(p.dept)}</small></td><td>${scoreBar(p.score)}</td><td class="hide-s"><span class="rf">${FLAG}${esc(p.sig[0][0])} <span class="num">(${p.sig[0][1]})</span></span></td><td>${status(p.status)}</td></tr>`).join('')||'<tr><td colspan="5">No lead matches. Clear the search or the filter.</td></tr>'}</tbody></table></div>
+ <p class="legend"><span>Sample data.</span></p>`;
+ app.querySelectorAll('[data-l]').forEach(b=>b.onclick=()=>{fLead=b.dataset.l;render()});keepFocus('lq',v=>qLead=v);links();
+}
+
+const info=t=>`<button type="button" class="info" aria-label="${esc(t)}" data-tip="${esc(t)}">i</button>`;
+function docBtn(d){return `<button class="doc" data-doc="${d}">${esc(DOCS[d][0])}</button>`}
+function vPerson(id){
+ const p=byId(id);if(!p){location.hash='leads';return}
+ const c=p.act?p:null;
+ const docs=[...new Set([...(c?[...c.act[2],...c.money[2],...c.hide[2]]:[]),...(p.docs||[])])];
+ const met=c?['act','money','hide'].filter(k=>c[k][0]==='y').length:null;
+ const segs=Math.round(p.score/20);
+ const list=from==='leads'?PEOPLE:CASES,ix=list.indexOf(p);nav=ix<0?null:{prev:list[ix-1]?.id,next:list[ix+1]?.id};
+ const extra=c?(p.docs||[]):docs,wait=pending[p.id];
+ const ask=`<button class="asklink" id="ask">Ask about this ${c?'case':'lead'}</button>`;
+ const action=p.status==='accuse'?`<button class="btn main" id="accuse">Accuse ${esc(p.name)}</button>`
+  :p.status==='open'?(wait?`<button class="btn" disabled>Requested, waiting</button>`:`<button class="btn main" data-req="x">Request documents, 1 unit</button>`)
+  :p.status==='none'?`<button class="btn" id="start">Open a case</button>`:'';
+ const sec=(t,body)=>`<section class="sec"><h2>${t}</h2><div>${body}</div></section>`;
+ const secf=(t,body)=>`<section class="sec flags"><h2>${FLAG}${t}</h2><div>${body}</div></section>`;
+ const secd=(t,body,open,flag)=>`<details class="sec dsec${flag?' flags':''}" ${open?'open':''}><summary>${flag?FLAG:''}${t}<span class="chev" aria-hidden="true"></span></summary><div>${body}</div></details>`;
+ const secw=(t,body)=>`<section class="sec wide"><h2>${t}</h2><div>${body}</div></section>`;
+ const head=c?c.sum:`Flagged for ${p.sig[0][0].toLowerCase()}, ${p.sig[0][1]} times. Not investigated yet.`;
+ app.innerHTML=`<div class="pnav"><a class="back" href="#${from}">Back to ${from==='leads'?'leads':'cases'}</a>${nav?`<div class="pager"><button ${nav.prev?`data-go="${nav.prev}"`:'disabled'} aria-label="Previous">Previous</button><span class="num">${ix+1} of ${list.length}</span><button ${nav.next?`data-go="${nav.next}"`:'disabled'} aria-label="Next">Next</button></div>`:''}</div>
+ <div class="phead"><div><h1>${esc(p.name)}</h1><p class="role">Position: <b>${esc(p.title)}</b><br>Department: <b>${esc(p.dept)}</b></p></div>
+  <div class="big" aria-label="Fraud score ${p.score}"><span class="n">${p.score}</span><span>Fraud score${info(`0 to 100, from the red flags below. Rank ${p.rank} of ${PEOPLE.length}. High means look here first, not guilty.`)}</span><span class="seg">${[1,2,3,4,5].map(i=>`<i class="${i<=segs?'on':''}"></i>`).join('')}</span></div></div>
+ <p class="sum1">${status(p.status)}<span>Amount at stake <b class="num">${p.amt?fmt(p.amt):fmt(p.ent.reduce((s,e)=>s+e[3],0))}</b></span><span>Criteria <b class="num">${c?met+' of 3':'not assessed'}</b></span></p>
+ <div class="finding ${c?p.status:'plain'}"><div><span>${c?'Key finding':'Key red flag'}</span><p>${esc(head)}</p>${p.story?`<div class="story">${esc(p.story)}</div>`:''}</div><div class="fa">${action}${ask}</div></div>
+ ${c?sec('Evidence',ev(c))+secw('Relationship map',`<div class="fig map" id="map" role="img" aria-label="Who is connected to the money"></div><ul class="maplist" id="maplist"></ul>`):''}
+ ${secf('Red flags',`<div class="sheet"><table class="sig"><thead><tr><th>Red flag</th><th class="r">Times</th></tr></thead><tbody>${p.sig.map(s=>`<tr><td>${esc(s[0])}</td><td class="r num">${s[1]}</td></tr>`).join('')}</tbody></table></div>`)}
+ ${c?sec('Timeline',`<ol class="time">${c.time.map(t=>`<li class="${t[2]?'k':''}"><span class="num">${t[0]}</span><span>${esc(t[1])}</span></li>`).join('')}</ol>`):''}
+ ${wait?sec('Documents',`<p class="pending">Requested at ${wait}. Waiting for the company to hand over the documents.</p>`):''}
+ ${!wait&&(!c||extra.length)?sec(c?'Other documents':'Documents',extra.length?`<ul class="dl">${extra.map(d=>`<li><button class="lnk" data-doc="${d}">${esc(DOCS[d][0])}</button></li>`).join('')}</ul>`:`<p style="color:var(--mute);margin:0 0 12px">No documents yet.</p><button class="req" data-req="x">Request documents, 1 unit</button>`):''}`;
+ app.querySelectorAll('[data-doc]').forEach(b=>b.onclick=()=>openDoc(b.dataset.doc,b));
+ app.querySelectorAll('[data-req]').forEach(b=>b.onclick=()=>request(p.id));
+ app.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{location.hash=b.dataset.go});
+ document.getElementById('ask').onclick=e=>openChat(p,e.currentTarget);
+ drawMap(p.id);
+ const a=document.getElementById('accuse');if(a)a.onclick=()=>openAccuse(p,a);
+ const st=document.getElementById('start');if(st)st.onclick=()=>toast('Demo only: no case opened.');
+}
+
+function vLedger(){
+ const rows=LEDGER.filter(e=>(fLedger==='all'||e.flag)&&(e.id+e.memo+e.by+e.src).toLowerCase().includes(qLedger.toLowerCase()));
+ app.innerHTML=`<div class="top"><div><h1>Ledger</h1></div></div>
+ <div class="filters" style="margin-bottom:12px"><input class="find" id="gq" type="search" placeholder="Search entry, supplier or person" aria-label="Search the ledger" value="${esc(qLedger)}" style="width:min(380px,100%)"><button class="f" data-g="flagged" aria-pressed="${fLedger==='flagged'}">Flagged</button><button class="f" data-g="all" aria-pressed="${fLedger==='all'}">All entries</button></div>
+ <div class="sheet"><table><thead><tr><th>Entry</th><th class="hide-s">Date</th><th>Description</th><th class="hide-s">Keyed by</th><th class="r">Amount</th><th>Flag</th></tr></thead><tbody>
+ ${rows.map(e=>`<tr class="go" tabindex="0" data-e="${e.id}"><td class="num">${e.id}</td><td class="num hide-s">${e.date}</td><td>${esc(e.memo)}<small>${esc(e.src)}</small></td><td class="hide-s">${esc(e.by)}</td><td class="r num">${fmt2(e.amt)}</td><td>${e.flag?`<span class="flag">${FLAG}${esc(e.flag)}</span>`:''}</td></tr>`).join('')||'<tr><td colspan="6">No entry matches. Try a supplier name or an entry number.</td></tr>'}</tbody></table></div>
+ <p class="legend"><span>${rows.length} sample entries shown.</span></p>`;
+ app.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>{fLedger=b.dataset.g;render()});
+ app.querySelectorAll('[data-e]').forEach(r=>{const go=()=>openEntry(LEDGER.find(x=>x.id===r.dataset.e),r);r.onclick=go;r.onkeydown=e=>{if(e.key==='Enter')go()}});
+ keepFocus('gq',v=>qLedger=v);
+}
+
+function vCompany(t){
+ const tabs=[['company-policies','Policies'],['company-organisation','Organisation'],['company-coverage','Coverage']];
+ const cur=t||'company-policies';
+ let body='';
+ if(cur==='company-policies')body=`<div class="pol">${POLICIES.map(p=>`<div><div><b>${p[0]}</b><small>${p[1]}</small><small>Source: <button class="lnk" style="font-size:13px;min-height:24px" data-src="${p[3]}">${p[3]}</button></small></div><ul>${p[2].map(r=>`<li>${r}</li>`).join('')}</ul></div>`).join('')}</div>
+  <div class="grid2" style="margin-top:28px"><div><h2>Approval limits</h2><div class="sheet"><table><thead><tr><th>Job title</th><th class="r">Can approve up to</th></tr></thead><tbody>${LIMITS.map(l=>`<tr><td>${l[0]}</td><td class="r num">${l[1]}</td></tr>`).join('')}</tbody></table></div><p class="src">Source: ${srcBtn('company/authority_matrix.csv')}</p></div>
+  <div><h2>Who can change what</h2><div class="sheet"><table><thead><tr><th>Action</th><th>Allowed for</th></tr></thead><tbody>${RIGHTS.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}</tbody></table></div><p class="src">Source: ${srcBtn('company/access_rights.csv')}</p></div></div>`;
+ if(cur==='company-organisation')body=`<div class="sheet"><table class="org"><thead><tr><th>Department</th><th class="r">Staff</th><th class="hide-s" style="width:40%">Fraud score of its leads <span class="axis"><span>0</span><span>50</span><span>100</span></span></th><th>Leads</th></tr></thead><tbody>
+  ${DEPTS.map(d=>`<tr><td><b>${d[0]}</b></td><td class="r num">${d[1]}</td><td class="hide-s"><div class="track">${d[2].map(byId).sort((x,y)=>x.score-y.score).map((p,i,arr)=>{const near=i>0&&p.score-arr[i-1].score<5;const id=p.id;return `<button class="dot" data-p="${id}" style="left:${p.score}%;${near?'margin-top:-16px':''}" aria-label="${esc(p.name)}, fraud score ${p.score}" title="${esc(p.name)}, ${p.score}"></button>`}).join('')}</div></td><td>${d[2].map(id=>{const p=byId(id);return `<div class="ol"><button class="lnk" data-p="${id}">${esc(p.name)}</button><span class="num">${p.score}</span></div>`}).join('')||'<span style="color:var(--mute)">None</span>'}</td></tr>`).join('')}</tbody></table></div><p class="src">Sources: ${srcBtn('company/staff_directory.csv')}${srcBtn('company/organisation-manual.pdf')}</p>`;
+ if(cur==='company-coverage')body=`<p class="lede" style="margin:0 0 14px">Which kinds of fraud the investigation has looked at, and the strongest target still left.</p><div class="sheet"><table class="cov"><thead><tr><th>Kind of fraud</th><th>Examined</th><th class="r hide-s">Cases</th><th class="r hide-s">Accused</th><th>Strongest target not examined</th></tr></thead><tbody>
+  ${COVER.map(c=>`<tr><td><b>${c[0]}</b></td><td><span style="display:flex;gap:10px;align-items:center"><i><b style="width:${c[2]/c[1]*100}%"></b></i><span class="num">${c[2]} of ${c[1]}</span></span></td><td class="r num hide-s">${c[3]}</td><td class="r num hide-s">${c[4]}</td><td>${c[5]}</td></tr>`).join('')}</tbody></table></div>`;
+ app.innerHTML=`<div class="top"><div><h1>Bnron Manufacturing</h1></div></div>
+ <nav class="sub" aria-label="Company">${tabs.map(([k,l])=>`<a href="#${k}" ${k===cur?'aria-current="page"':''}>${l}</a>`).join('')}</nav>${body}<p class="legend"><span>Sample data.</span></p>`;
+ links();app.querySelectorAll('[data-src]').forEach(b=>b.onclick=()=>openSrc(b.dataset.src,b));
+}
+
+function vReview(){
+ app.innerHTML=`<div class="top"><div><h1>Review</h1></div></div>
+ 
+ <div class="sheet"><table><thead><tr><th>Person</th><th class="hide-s">Scheme</th><th>Sent</th><th class="hide-s">Sent by</th><th class="hide-s">Signed off by</th><th></th></tr></thead><tbody>
+ ${SENT.map((s,i)=>`<tr><td><b>${esc(s[0])}</b></td><td class="hide-s">${esc(s[1])}</td><td class="num">${s[2]}</td><td class="hide-s">${s[3]}</td><td class="hide-s">${s[4]}</td><td class="r"><button class="f" data-w="${i}">Withdraw</button></td></tr>`).join('')||`<tr><td colspan="6"><div class="empty"><b>No accusations sent</b>Cases marked Ready to accuse can be sent from their page.</div></td></tr>`}</tbody></table></div>
+ <p class="legend"><span>Sample data.</span></p>`;
+ app.querySelectorAll('[data-w]').forEach(b=>b.onclick=()=>{const s=SENT.splice(+b.dataset.w,1)[0];render();toast(s[0]+' withdrawn (demo only).')});
+}
+
+let back=null;
+function clearLayer(){layer.innerHTML='';document.body.classList.remove('docked');app.querySelectorAll('[aria-pressed="true"][data-doc]').forEach(b=>b.setAttribute('aria-pressed','false'))}
+function close(){clearLayer();if(back)back.focus()}
+function panel(title,body,f){back=f;layer.innerHTML=`<div class="scrim" data-x></div><div class="panel" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="ph"><h2>${esc(title)}</h2><button class="x" data-x aria-label="Close">×</button></div><div class="pb">${body}</div></div>`;
+ layer.querySelectorAll('[data-x]').forEach(e=>e.onclick=close);layer.querySelector('.x').focus()}
+const SRCS={
+ 'company/policy-doa.pdf':['Delegation of authority policy','Owner: Finance. Effective 1 January 2024.',['Every payment and journal is approved within the limit for the approver\'s job title, as set in the authority matrix.','Nobody approves an entry they keyed or requested.','A delegation of approval must be recorded before it is used, with start and end dates.','Approvals above 250,000 need the chief financial officer.']],
+ 'company/policy-proc.pdf':['Procurement policy','Owner: Procurement. Effective 1 March 2023.',['Purchases above 50,000 need three quotes or a tender.','An order may not be split to stay under an approval limit.','Goods must be received and recorded before the invoice is paid.']],
+ 'company/policy-pay.pdf':['Payroll policy','Owner: People. Effective 1 January 2024.',['A new employee record needs an approved hire signed by the hiring manager and HR.','Final pay ends all regular salary. Severance is paid as its own pay type.','Changes to pay or bank details are checked by a second payroll administrator.']],
+ 'company/policy-exp.pdf':['Expense policy','Owner: Finance. Effective 1 January 2024.',['Claims above 500 need a second approval by the claimant\'s manager.','Every claim needs a receipt for the full amount claimed.','Travel allowances are paid at the fixed daily rate of 480.']],
+ 'company/policy-vendor.pdf':['Supplier master data policy','Owner: Finance. Effective 1 June 2023.',['Changes to a supplier\'s bank details need a call-back to the supplier on a known number.','Only accounts payable may change supplier master data.','A department manager may request a change but never make it.']],
+ 'company/authority_matrix.csv':'Role,Job title,Approval limit,Scope\nceo,Chief executive officer,Unlimited,All\ncfo,Chief financial officer,Unlimited,All\ncontroller,Financial controller,250000,Own function\ntreasury,Treasury manager,250000,Own function\nfin_mgr,Finance manager,50000,Own function\npay_mgr,Payroll manager,50000,Own function\nsales_mgr,Regional sales manager,25000,Own function\ndept_mgr,Department manager,10000,Own function\nap_sup,Accounts payable supervisor,10000,Own function\nbuyer,Buyer,5000,Own function',
+ 'company/access_rights.csv':'Role,Job title,Right\nap,Accounts payable specialist,Edit supplier bank details\nap,Accounts payable specialist,Post supplier invoices\nhr,HR business partner,Create employee record\nhr,HR business partner,Change payroll status\npay,Payroll administrator,Run payroll\npay,Payroll administrator,Edit payroll bank details\ngl,General ledger accountant,Set up manual payees\nfin_mgr,Finance manager,Approve journals',
+ 'company/staff_directory.csv':'Person ID,Name,Position,Department,Site,Manager\np-00019,Callum E. Northwood,Department manager,Production,Fabrication plant,p-00005\np-00343,Lucas K. Fairmore,HR business partner,People,Head office,p-00318\np-00293,Clara N. Merwell,General ledger accountant,Finance,Head office,p-00197\np-00339,Emil K. Merwood,Department manager,Test and qualification,Launch-site bay,p-00005\np-00197,Kofi D. Mercombe,Finance manager,Finance,Head office,p-00209\np-01276,Aisha V. Blackwick,Accounts payable specialist,Finance,Head office,p-00156',
+ 'company/organisation-manual.pdf':['Organisation manual','Owner: Operations. Effective 1 January 2025.',['Bnron Manufacturing has seven sites and eleven departments.','Reporting lines follow the staff directory; each employee has one line manager.','Finance, People and Procurement sit at head office and serve all sites.']]
+};
+const srcBtn=f=>`<button class="lnk" style="font-size:14px" data-src="${f}">${f}</button>`;
+function answer(p,q){const c=p.act?p:null;q=q.toLowerCase();
+ const flags=`<ul>${p.sig.map(s=>`<li>${esc(s[0])}, ${s[1]} times</li>`).join('')}</ul>`;
+ if(/money|account|paid|where|bank|trail/.test(q))return c?`The money went from <b>${esc(c.trail[0])}</b> as ${esc(c.trail[1])} into <b>${esc(c.trail[2])}</b>, which belongs to <b>${esc(c.trail[3])}</b>.`:'No money trail yet. Request the documents for the strongest entry to see who received the payments.';
+ if(/innocent|clear|other|explain|wrong|alibi/.test(q))return c?`What was checked:<ul>${c.alt.map(a=>`<li>${esc(a[1])}</li>`).join('')}</ul>`:'Nothing checked yet. The red flags alone do not show who acted.';
+ if(/document|proof|evidence|source/.test(q))return c?`Evidence by criterion:<ul>${CRIT.map(([k,l])=>`<li><b>${SHORT[k]}:</b> ${c[k][2].length?c[k][2].map(d=>esc(DOCS[d][0])).join(', '):'no document yet'}</li>`).join('')}</ul>`:'No documents received for this lead yet.';
+ if(/next|do|should|recommend|accuse/.test(q))return {accuse:'All three criteria are documented. It can be accused once a teammate signs off.',open:'Request the documents for the next payslip. They show who changed the record and whose account was paid.',weak:'Do not accuse. Without money traced to the person, the case does not meet the standard.',accused:'Already accused. Withdraw only if new evidence weakens the case.',none:'Open a case and request documents for the strongest entry first.'}[p.status];
+ if(/score|why|suspect|flag/.test(q))return `Fraud score ${p.score}, rank ${p.rank} of ${PEOPLE.length}. ${c?esc(c.sum)+' ':''}Red flags:${flags}`;
+ return 'I can answer from this file: why the person was flagged, where the money went, which documents prove it, and what could clear them.'}
+function openChat(p,f){back=f;clearLayer();const wide=innerWidth>=1100;if(wide)document.body.classList.add('docked');
+ const qs=['Why is this person suspected?','Where did the money go?','Which documents prove it?','What could clear them?','What should we do next?'];
+ layer.innerHTML=`${wide?'':'<div class="scrim" data-x></div>'}<aside class="${wide?'dock':'panel'}" role="dialog" aria-label="Ask about ${esc(p.name)}"><div class="ph"><h2>Ask about ${esc(p.name)}</h2><button class="x" data-x aria-label="Close chat">×</button></div>
+ <div class="chat"><div class="msgs" id="msgs" aria-live="polite"><div class="m a">Ask anything about this ${p.act?'case':'lead'}. Answers come from its ledger entries and documents.</div></div>
+ <div class="chips">${qs.map(q=>`<button class="chip" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div><p class="cnote">Demo: answers are prepared from the sample case, no AI call is made.</p>
+ <form class="cin" id="cf"><label for="ci" class="sr" style="position:absolute;left:-9999px">Your question</label><textarea id="ci" rows="1" placeholder="Ask a question"></textarea><button class="btn main" type="submit">Send</button></form></div></aside>`;
+ layer.querySelectorAll('[data-x]').forEach(e=>e.onclick=close);
+ const box=document.getElementById('msgs'),ci=document.getElementById('ci');
+ const ask=q=>{if(!q.trim())return;box.insertAdjacentHTML('beforeend',`<div class="m u">${esc(q)}</div><div class="m a t" id="typing">Reading the case file…</div>`);box.scrollTop=box.scrollHeight;
+  setTimeout(()=>{document.getElementById('typing').remove();box.insertAdjacentHTML('beforeend',`<div class="m a">${answer(p,q)}</div>`);box.scrollTop=box.scrollHeight},500)};
+ layer.querySelectorAll('[data-q]').forEach(b=>b.onclick=()=>ask(b.dataset.q));
+ document.getElementById('cf').onsubmit=e=>{e.preventDefault();ask(ci.value);ci.value=''};
+ ci.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();ask(ci.value);ci.value=''}};
+ ci.focus()}
+
+const MAPS={
+ 'p-00019':{n:[['m','Peter L. Pemmore','His manager',0,0,'o'],['s','Callum E. Northwood','Department manager',0,1,'s'],['c','Mei P. Hartson','Accounts payable clerk',0,2,'o'],['r','Vexford Security','Supplier bank record',1,0,'t'],['i','21 duplicate invoices','89,913 paid twice',1,2,'t'],['a','ACCT-779773792037','Bank account',2,1,'t'],['h','Ruth A. Northwood','His household',3,1,'h']],
+  e:[['m','s','manages','r'],['s','r','changed bank details','a'],['s','c','told to pay','a'],['c','i','keyed','r'],['r','a','now points to','m'],['i','a','paid into','m'],['a','h','held by','m']]},
+ 'p-00343':{n:[['m','Maria S. Thornman','His manager',0,0,'o'],['s','Lucas K. Fairmore','HR business partner',0,1,'s'],['p','Payroll team','Ran the payroll',0,2,'o'],['r','2 employee records','Never hired',1,1,'t'],['i','18 payslips','128,101',1,2,'t'],['a','ACCT-551908274410','Bank account',2,1.5,'t'],['h','Lucas K. Fairmore','His own salary account',3,1.5,'h']],
+  e:[['m','s','manages','r'],['s','r','created','a'],['p','i','ran','r'],['r','i','paid as','m'],['i','a','paid into','m'],['a','h','held by','m']]},
+ 'p-00293':{n:[['m','Kofi D. Mercombe','Her manager',0,0,'o'],['s','Clara N. Merwell','General ledger accountant',0,1,'s'],['r','Lorford Counsel','Payee, not a supplier',1,1,'t'],['a','ACCT-440187322911','Bank account',2,1,'t'],['h','Clara N. Merwell','Her salary account',3,1,'h']],
+  e:[['m','s','manages','r'],['m','r','approved','r'],['s','r','set up and paid','a'],['r','a','12 payments into','m'],['a','h','held by','m']]},
+ 'p-00339':{n:[['s','Emil K. Merwood','Department manager',0,1,'s'],['c','AP clerk','Queried the claims',0,2,'o'],['r','31 expense claims','Above receipts',1,1,'t'],['a','Salary account','Bank account',2,1,'t'],['h','Emil K. Merwood','His own account',3,1,'h']],
+  e:[['s','r','submitted','a'],['c','r','queried, was overruled','r'],['r','a','reimbursed into','m'],['a','h','held by','m']]},
+ 'p-00198':{n:[['s','Unknown','Who kept her active?',0,1,'q'],['w','Clara Y. Whitson','Left July 2025',1,0,'o'],['r','Her payroll record','Still active',1,1,'t'],['a','Account unknown','Not yet requested',2,1,'q'],['h','Unknown','Not yet requested',3,1,'q']],
+  e:[['w','r','left, record stays','r'],['s','r','kept active?','q'],['r','a','6 salaries into','m'],['a','h','held by?','q']]},
+ 'p-00197':{n:[['s','Kofi D. Mercombe','Finance manager',0,1,'s'],['k','Preparers','Keyed the payments',0,2,'o'],['r','14 payments','Above his limit',1,1,'t'],['a','Cambar Agency account','Unchanged since 2019',2,1,'t'],['h','Cambar Agency','Real supplier',3,1,'o']],
+  e:[['k','r','keyed','r'],['s','r','approved','a'],['r','a','paid into','m'],['a','h','held by','m']]},
+ 'p-00115':{n:[['m','Her manager','Field service',0,0,'o'],['s','Leslie K. Dunman','Field service technician',0,1,'s'],['r','24 allowances','Each under 500',1,1,'t'],['t','Trip log','Every trip logged',1,2,'o'],['a','Salary account','Bank account',2,1,'t'],['h','Leslie K. Dunman','Her own account',3,1,'o']],
+  e:[['s','r','submitted','a'],['m','r','approved','r'],['t','r','matches','r'],['r','a','paid into','m'],['a','h','held by','m']]}
+};
+function drawMap(id){const M=MAPS[id],el=document.getElementById('map'),ls=document.getElementById('maplist');if(!M||!el)return;
+ const N=Object.fromEntries(M.n.map(n=>[n[0],n]));
+ ls.innerHTML=M.e.map(e=>`<li><b>${esc(N[e[0]][1])}</b> <em>${esc(e[2])}</em> <b>${esc(N[e[1]][1])}</b></li>`).join('');
+ const host=el.parentElement;const draw=()=>{const W=host.clientWidth;if(!W)return;const narrow=W<760;el.style.display=narrow?'none':'block';ls.style.display=narrow?'block':'none';if(narrow)return;const r0=Math.min(...M.n.map(n=>n[4]));const rows=Math.max(...M.n.map(n=>n[4]))-r0+1;const nw=Math.min(200,Math.max(150,(W-40)*.16)),nh=56,gap=(W-40-nw*4)/3,rowH=112,H=rows*rowH+20;el.style.height=H+'px';
+  const X=c=>20+c*(nw+gap),Y=r=>20+(r-r0)*rowH;
+  const col={s:['var(--band)','#fff','var(--band)'],h:['var(--okbg)','var(--ink)','var(--band)'],t:['var(--white)','var(--ink)','var(--rule)'],o:['var(--paper)','var(--ink)','var(--rule)'],q:['var(--bluebg)','var(--blue)','var(--blue)']};
+  const st={a:'stroke:var(--ink);stroke-width:2',m:'stroke:var(--band);stroke-width:3.5',r:'stroke:#9aa79f;stroke-width:1.5;stroke-dasharray:5 4',q:'stroke:var(--blue);stroke-width:2;stroke-dasharray:5 4'};
+  let edges='',labels='';
+  for(const e of M.e){const a=N[e[0]],b=N[e[1]];let x1,y1,x2,y2;
+   if(a[3]===b[3]){x1=x2=X(a[3])+nw/2;y1=Y(a[4])+(b[4]>a[4]?nh:0);y2=Y(b[4])+(b[4]>a[4]?0:nh)}else{x1=X(a[3])+nw;y1=Y(a[4])+nh/2;x2=X(b[3]);y2=Y(b[4])+nh/2}
+   const mid=a[3]===b[3]?`M${x1},${y1} L${x2},${y2}`:`M${x1},${y1} C${(x1+x2)/2},${y1} ${(x1+x2)/2},${y2} ${x2},${y2}`;
+   edges+=`<path d="${mid}" fill="none" style="${st[e[3]]}" marker-end="url(#ar${e[3]})"/>`;
+   const lx=(x1+x2)/2,ly=a[3]===b[3]?(y1+y2)/2+4:Math.min(y1,y2)+Math.abs(y2-y1)/2-8;labels+=`<text x="${a[3]===b[3]?lx+8:lx}" y="${ly}" text-anchor="${a[3]===b[3]?'start':'middle'}" class="el">${esc(e[2])}</text>`}
+  const nodes=M.n.map(n=>{const c=col[n[5]];return `<g><rect x="${X(n[3])}" y="${Y(n[4])}" width="${nw}" height="${nh}" rx="4" fill="${c[0]}" stroke="${c[2]}" stroke-width="${n[5]==='s'||n[5]==='h'?2:1}"/><text x="${X(n[3])+12}" y="${Y(n[4])+24}" fill="${c[1]}" class="nl">${esc(n[1])}</text><text x="${X(n[3])+12}" y="${Y(n[4])+43}" fill="${c[1]}" class="ns">${esc(n[2])}</text></g>`}).join('');
+  const mk=Object.entries({a:'var(--ink)',m:'var(--band)',r:'#9aa79f',q:'var(--blue)'}).map(([k,v])=>`<marker id="ar${k}" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="${v}"/></marker>`).join('');
+  el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}"><defs>${mk}</defs>${edges}${nodes}${labels}</svg>`};
+ const ro=new ResizeObserver(draw);ro.observe(host);draw();
+ el.insertAdjacentHTML('afterend','<p class="maplegend"><span><i></i>Money</span><span><i class="a"></i>Own act</span><span><i class="r"></i>Routine or reporting line</span></p>')}
+function ev(c){const AG={y:'Ruled out',q:'Still open',n:'Holds'};const ruled=c.alt.filter(a=>a[0]==='y').length;
+ return `<div class="ev"><div class="evl">${CRIT.map(([k,l,hint])=>`<div class="cr ${c[k][0]}"><h3>${T[c[k][0]]}${SHORT[k]}${info(l+': '+hint)}</h3><p>${esc(c[k][1])}</p>${c[k][2].map(docBtn).join('')}</div>`).join('')}</div>
+ <div class="evr"><h3>Against <small>${ruled} of ${c.alt.length} ruled out</small></h3><ul>${c.alt.map(a=>`<li class="${a[0]}">${T[a[0]]}<span><span class="lab">${AG[a[0]]}</span>${esc(a[1])}</span></li>`).join('')}</ul></div></div>`}
+function fa(c){const forItems=CRIT.map(([k,l])=>[c[k][0],SHORT[k],c[k][0]==='y'?c[k][1]:'Not proven yet.']);
+ const proven=forItems.filter(f=>f[0]==='y').length,ruled=c.alt.filter(a=>a[0]==='y').length;
+ const AG={y:'Ruled out',q:'Still open',n:'Holds'};
+ return `<div class="fa2"><div><h3>For <small>${proven} of 3 proven</small></h3><ul>${forItems.map(f=>`<li class="${f[0]}">${T[f[0]]}<span><span class="lab">${f[1]}</span>${esc(f[2])}</span></li>`).join('')}</ul></div>
+ <div><h3>Against <small>${ruled} of ${c.alt.length} ruled out</small></h3><ul>${c.alt.map(a=>`<li class="${a[0]}">${T[a[0]]}<span><span class="lab">${AG[a[0]]}</span>${esc(a[1])}</span></li>`).join('')}</ul></div></div>`}
+function openSrc(f,b){const d=SRCS[f];let body;
+ if(Array.isArray(d))body=`<div class="paperdoc"><h3 style="margin:0 0 4px">${esc(d[0])}</h3><p style="color:var(--mute);margin:0 0 12px">${esc(d[1])}</p><ol style="margin:0;padding-left:20px">${d[2].map(r=>`<li style="margin:6px 0">${esc(r)}</li>`).join('')}</ol></div>`;
+ else if(typeof d==='string'){const rows=d.split('\n').map(r=>r.split(','));body=`<div class="sheet"><table><thead><tr>${rows[0].map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.slice(1).map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`}
+ else body='<p>This record is not in the demo data.</p>';
+ panel(f,body+`<p class="legend"><span>Company record from the free download${typeof d==='string'?', first rows shown':''}.</span></p>`,b)}
+function openDoc(k,f){const body=`<p class="legend" style="margin:0 0 10px"><span>From entry ${DOCS[k][1]}</span></p><div class="paperdoc">${DOCS[k][2]}</div><p class="legend"><span>Marked in red: the line the case relies on.</span></p>`;
+ if(innerWidth>=1100&&location.hash.startsWith('#p-')){back=f;clearLayer();document.body.classList.add('docked');layer.innerHTML=`<aside class="dock" aria-label="${esc(DOCS[k][0])}"><div class="ph"><h2>${esc(DOCS[k][0])}</h2><button class="x" data-x aria-label="Close document">×</button></div><div class="pb">${body}</div></aside>`;layer.querySelector('[data-x]').onclick=close;app.querySelectorAll(`[data-doc="${k}"]`).forEach(b=>b.setAttribute('aria-pressed','true'));const t=app.querySelector(`.crit [data-doc="${k}"]`)||app.querySelector(`[data-doc="${k}"]`);if(t)t.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});return}
+ panel(DOCS[k][0],body,f)}
+function openEntry(e,f){const who=e.who?byId(e.who):null;panel(e.id,`<div class="sheet"><table><tbody><tr><td>Date</td><td class="num">${e.date}</td></tr>${e.src?`<tr><td>Source</td><td>${esc(e.src)}</td></tr>`:''}<tr><td>Description</td><td>${esc(e.memo)}</td></tr>${e.by?`<tr><td>Keyed by</td><td>${esc(e.by)}</td></tr>`:''}<tr><td>Amount</td><td class="num">${fmt2(e.amt)}</td></tr>${e.flag?`<tr><td>Flag</td><td class="flag">${esc(e.flag)}</td></tr>`:''}</tbody></table></div>
+ ${who?`<p style="margin-top:16px">Lead: <button class="lnk" id="tolead">${esc(who.name)}</button>, score ${who.score}</p>`:''}
+ <h2 style="margin-top:20px">Documents</h2><p>The company hands over the paperwork behind this entry on request.</p><button class="btn main" id="er">Request documents, 1 unit</button>`,f);
+ document.getElementById('er').onclick=()=>toast('Demo only: no document requested.');
+ const tl=document.getElementById('tolead');if(tl)tl.onclick=()=>{layer.innerHTML='';from='leads';location.hash=who.id}}
+function openAccuse(c,f){back=f;let step=1;
+ const draw=()=>{const body=step===1?`<p>The accusation cites these findings.</p><ul class="checklist">${CRIT.map(([k,l])=>`<li>${T.y}<span><b>${l}.</b> ${esc(c[k][1])}</span></li>`).join('')}</ul>`
+  :step===2?`<p>A second team member reads the case and signs off.</p><label class="field" for="who">Signed off by<select id="who"><option value="">Choose a team member</option><option>Nicolas</option><option>Anna</option></select></label>`
+  :`<p>${esc(c.name)}, ${esc(c.scheme.toLowerCase())}, ${fmt(c.amt)}. Signed off and ready to send.</p><p class="legend"><span>This demo does not send anything.</span></p>`;
+  layer.innerHTML=`<div class="scrim" data-x></div><div class="dlg" role="dialog" aria-modal="true" aria-label="Accuse ${esc(c.name)}"><div style="display:flex;justify-content:space-between;gap:12px;align-items:center"><h2 style="margin:0">Accuse ${esc(c.name)}</h2><button class="x" data-x aria-label="Close">×</button></div>
+  <div class="steps" aria-label="Step ${step} of 3">${[1,2,3].map(i=>`<i class="${i<=step?'on':''}"></i>`).join('')}</div>${body}
+  <div class="btns">${step>1?'<button class="btn" id="pv">Back</button>':''}<button class="btn main" id="nx" ${step===2?'disabled':''}>${['Confirm findings','Sign off','Send accusation'][step-1]}</button></div></div>`;
+  layer.querySelectorAll('[data-x]').forEach(e=>e.onclick=close);
+  const p=document.getElementById('pv');if(p)p.onclick=()=>{step--;draw()};
+  const n=document.getElementById('nx');n.onclick=()=>{if(step<3){step++;draw()}else{close();toast('Demo only: accusation not sent.')}};
+  const w=document.getElementById('who');if(w){w.onchange=()=>{n.disabled=!w.value};w.focus()}else n.focus()};
+ draw()}
+let tt;function toast(m){clearTimeout(tt);let t=document.querySelector('.toast');if(!t){t=document.createElement('div');t.className='toast';t.setAttribute('role','status');document.body.appendChild(t)}t.textContent=m;tt=setTimeout(()=>t.remove(),3000)}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&layer.innerHTML){close();return}
+ if(nav&&!layer.querySelector('.scrim')&&!/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)){if(e.key==='ArrowRight'&&nav.next)location.hash=nav.next;if(e.key==='ArrowLeft'&&nav.prev)location.hash=nav.prev}});
+
+const VIEWS={investigation:vInvestigation,leads:vLeads,ledger:vLedger,review:vReview};
+function render(){nav=null;const h=location.hash.slice(1)||'investigation';
+ let tab=VIEWS[h]?h:h.startsWith('company')?'company':h.startsWith('p-')?from:'investigation';
+ if(VIEWS[h])from=h==='leads'?'leads':h==='investigation'?'investigation':from;
+ document.querySelectorAll('header nav a').forEach(a=>a.dataset.v===tab?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+ if(h.startsWith('p-'))vPerson(h);else if(tab==='company')vCompany(h==='company'?null:h);else VIEWS[tab]()}
+addEventListener('hashchange',()=>{clearLayer();if(location.hash==='#demo'){startDemo();return}render();scrollTo(0,0);if(pendingAct){const a=pendingAct;pendingAct=null;setTimeout(()=>runAct(a),60)}});
+// freeze countdown
+let endAt=Date.now()+(2*3600+35*60)*1000;
+function tickClock(){const el=document.getElementById('freeze');if(!el)return;const ms=endAt-Date.now();if(ms<=0){el.innerHTML='<b>Frozen</b>';el.classList.add('urgent');return}
+ const s=Math.floor(ms/1000),t=`${Math.floor(s/3600)}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;el.innerHTML=`Freeze in <b class="num">${t}</b>`;el.classList.toggle('urgent',ms<30*60*1000)}
+setInterval(tickClock,1000);tickClock();
+// guided demo
+const DEMO=[
+ ['investigation','Cases','Each row is a person. Three criteria decide whether they can be accused.'],
+ ['p-00019','One case','What happened comes first, with the decision next to it.'],
+ ['p-00019','The proof','The change history shows he changed the bank details himself.',{doc:'vch'}],
+ ['p-00019','Accuse','Findings are confirmed and a teammate signs off before sending.',{accuse:1}],
+ ['p-00197','A case we do not send','He approved over his limit, but no money reaches him.'],
+ ['leads','Leads','Everyone the ledger points at, ranked by score.'],
+ ['company-coverage','Coverage','Which kinds of fraud are covered and what is still open.']];
+let demoStep=-1,pendingAct=null;
+const bar=document.getElementById('demobar');
+function runAct(a){if(a.doc){const b=app.querySelector(`[data-doc="${a.doc}"]`);openDoc(a.doc,b)}if(a.accuse){const p=byId(location.hash.slice(1));openAccuse(p,document.getElementById('accuse'))}}
+function goStep(i){demoStep=i;const s=DEMO[i];
+ bar.innerHTML=`<p><small>Demo, step ${i+1} of ${DEMO.length}</small>${s[1]}: ${s[2]}</p><button id="dpv" ${i===0?'disabled':''}>Back</button><button class="nx" id="dnx">${i===DEMO.length-1?'Finish':'Next'}</button><button id="dx" aria-label="Exit demo">Exit</button>`;
+ document.getElementById('dpv').onclick=()=>goStep(i-1);document.getElementById('dnx').onclick=()=>i===DEMO.length-1?endDemo():goStep(i+1);document.getElementById('dx').onclick=endDemo;
+ if(s[0]==='p-00019'||s[0]==='p-00197')from='investigation';
+ if(location.hash.slice(1)!==s[0]){pendingAct=s[3]||null;location.hash=s[0]}else{clearLayer();render();if(s[3])setTimeout(()=>runAct(s[3]),60)}}
+function startDemo(){bar.hidden=false;document.body.classList.add('demo');from='investigation';goStep(0)}
+function endDemo(){bar.hidden=true;document.body.classList.remove('demo');demoStep=-1;clearLayer()}
+if(location.hash==='#demo')startDemo();else render();
+}
+</script>
+</body>
+</html>
