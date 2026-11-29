@@ -52,10 +52,10 @@ def run_scorecard(dataset: str, run_id: str) -> dict:
         WHERE run_id = {r:String}""",
                         {"r": run_id})
     units = query_dicts(dataset, "SELECT uniqExact(transaction_id) AS n FROM run_requests WHERE run_id = {r:String}", {"r": run_id})[0]["n"]
-    by = {"suggested": [], "review": [], "dismissed": []}
+    by: dict[str, list[str]] = {"suggested": [], "review": [], "unfinished": [], "dismissed": []}
     for c in cases:
         tag = "CULPRIT" if c["person_id"] in culprits else "decoy" if c["person_id"] in innocents else "unknown"
-        by[c["verdict"]].append(f"{c['person_name'] or '-'} [{tag}] {c['confidence']:.0%}")
+        by.setdefault(c["verdict"], []).append(f"{c['person_name'] or '-'} [{tag}] {c['confidence']:.0%}")
     found = {c["person_id"] for c in cases if c["verdict"] == "suggested"} & set(culprits)
     flagged = {c["person_id"] for c in cases if c["verdict"] != "dismissed"} & set(culprits)
     return {"units": units, "known_culprits_suggested": len(found), "known_culprits_flagged": len(flagged),
