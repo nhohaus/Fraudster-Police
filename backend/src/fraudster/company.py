@@ -20,6 +20,7 @@ from . import hard_links, runs
 from .config import settings
 from .db import query_dicts
 from .download import ensure_records
+from .pbc_client import PbcClient
 
 router = APIRouter(prefix="/api")
 PID = re.compile(r"p-\d{5}")
@@ -406,3 +407,37 @@ def person_cases(run_id: str, person_id: str, dataset: str | None = None, limit:
               OR hasAny(entries, {t:Array(String)}))
         ORDER BY person_id = {p:String} DESC, verdict = 'suggested' DESC, verdict = 'review' DESC LIMIT {l:UInt32}""",
         {"r": run_id, "p": person_id, "n": name, "t": txs or [""], "l": limit})
+
+
+@router.get("/runs/{run_id}/people/{person_id}/draft")
+def person_draft(run_id: str, person_id: str, dataset: str | None = None):
+    """A starting draft to accuse any person: their entries held in this run (keyed, approved, or in their case) and those
+    entries' received documents. Entries not held yet are listed so the UI can offer to request one."""
+    d = _ds(dataset)
+    p = query_dicts(d, "SELECT person_id, name, title, department FROM people WHERE person_id = {p:String}", {"p": person_id})
+    if not p:
+        raise HTTPException(404, "no such person")
+    mine = query_dicts(d, """SELECT entry_number, any(posting_date) AS date, max(abs(amount)) AS amount,
+                                    multiIf(max(preparer_id = {p:String}) AND max(approver_id = {p:String}), 'keyed and approved',
+                                            max(preparer_id = {p:String}), 'keyed', 'approved') AS how
+                             FROM entries WHERE preparer_id = {p:String} OR approver_id = {p:String}
+                             GROUP BY entry_number ORDER BY amount DESC""", {"p": person_id})
+    how = {r["entry_number"]: r["how"] for r in mine}
+    if "run_cases" in _tables(d):
+        for r in query_dicts(d, """SELECT arrayJoin(entries) AS e FROM run_cases FINAL
+                                   WHERE run_id = {r:String} AND person_id = {p:String}""", {"r": run_id, "p": person_id}):
+            how.setdefault(r["e"], "in their case")
+    held = runs.requested(d, run_id)
+    pbc = PbcClient(d)
+    out_held, docs = [], []
+    for tx in [t for t in how if t in held]:
+        got = [x for x in (pbc.cached(tx) or {}).get("documents", []) if x.get("document_id")]
+        out_held.append({"transaction_id": tx, "how": how[tx],
+                         "documents": [{"document_id": x["document_id"], "kind": x.get("kind", ""), "filename": x.get("filename", "")} for x in got]})
+        docs += [x["document_id"] for x in got]
+    out_held.sort(key=lambda e: not e["documents"])  # entries with documents first
+    out_held = out_held[:100]
+    not_held = [{"transaction_id": r["entry_number"], "how": r["how"], "amount": r["amount"], "date": str(r["date"])}
+                for r in mine if r["entry_number"] not in held][:10]
+    return {"person": p[0], "held": out_held, "transaction_ids": [e["transaction_id"] for e in out_held],
+            "document_ids": list(dict.fromkeys(docs))[:20], "not_held": not_held, "not_held_total": sum(1 for r in mine if r["entry_number"] not in held)}

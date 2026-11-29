@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { get } from './api'
+import AccusePerson from './AccusePerson'
 import { money } from './format'
 
 type Policy = { key: string; title: string; meta: Record<string, string>; rules: { rule: string; text: string }[]; files: { path: string; kind: string }[]; source: string }
@@ -18,7 +19,7 @@ const recordUrl = (path: string) => `/api/records/file/${path.split('/').map(enc
 const tabs = [['policies', 'Policies'], ['org', 'Organisation'], ['coverage', 'Coverage']] as const
 type Tab = typeof tabs[number][0]
 
-export default function Company({ runId, onOpenCase }: { runId: string; onOpenCase: (caseId: string) => void }) {
+export default function Company({ runId, onOpenCase, onSpent = () => {} }: { runId: string; onOpenCase: (caseId: string) => void; onSpent?: () => void }) {
   const [tab, setTab] = useState<Tab>(() => (new URLSearchParams(location.hash.slice(1)).get('company') as Tab) || 'policies')
   const pick = (t: Tab) => { setTab(t); history.replaceState(null, '', `#company=${t}`) }
   return (
@@ -27,7 +28,7 @@ export default function Company({ runId, onOpenCase }: { runId: string; onOpenCa
         <p className="muted" style={{ margin: '2px 0 0' }}>The rules people work under, who reports to whom, and how much of the ground the investigation covered.</p></div></div>
       <div className="segmented tabs3">{tabs.map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => pick(k)}>{l}</button>)}</div>
       {tab === 'policies' && <PoliciesView />}
-      {tab === 'org' && <OrgView runId={runId} onOpenCase={onOpenCase} />}
+      {tab === 'org' && <OrgView runId={runId} onOpenCase={onOpenCase} onSpent={onSpent} />}
       {tab === 'coverage' && <CoverageView runId={runId} onOpenCase={onOpenCase} />}
     </div>
   )
@@ -90,7 +91,8 @@ function PoliciesView() {
 const statusOf = (p: Person) => p.accused === 1 ? ['ok', 'confirmed'] : p.accused === 0 ? ['bad', 'accused · wrong'] : p.was_accused ? ['', 'accused']
   : p.verdict === 'suggested' ? ['high', 'suggested'] : p.verdict === 'review' ? ['med', 'review'] : p.verdict === 'dismissed' ? ['low', 'cleared'] : null
 
-function OrgView({ runId, onOpenCase }: { runId: string; onOpenCase: (caseId: string) => void }) {
+function OrgView({ runId, onOpenCase, onSpent }: { runId: string; onOpenCase: (caseId: string) => void; onSpent: () => void }) {
+  const [accusing, setAccusing] = useState<Person | null>(null)
   const [people, setPeople] = useState<Person[] | null>(null)
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [q, setQ] = useState('')
@@ -163,10 +165,12 @@ function OrgView({ runId, onOpenCase }: { runId: string; onOpenCase: (caseId: st
             {selCases.map(c => <button key={c.case_id} className="docchip" onClick={() => onOpenCase(c.case_id)} title={c.how}>
               <i className={`dot ${c.verdict === 'suggested' ? 'high' : c.verdict === 'review' ? 'med' : 'low'}`} />{c.person_name || c.lead_name} <span className="muted">· {c.how}</span></button>)}</div>
             : <p className="tl-small muted">Not in any case of this run.</p>)}
+          <div className="tl-buttons"><button className="btn" onClick={() => setAccusing(selP)}>Accuse {selP.name}…</button></div>
           {(kids[selP.person_id]?.length ?? 0) > 0 && <p className="tl-small muted">Manages {kids[selP.person_id].length}: {kids[selP.person_id].slice(0, 8).map(k => k.name).join(', ')}{kids[selP.person_id].length > 8 ? '…' : ''}</p>}
         </div>
       )}
 
+      {accusing && <AccusePerson runId={runId} person={accusing} onClose={() => setAccusing(null)} onSent={() => { setAccusing(null); onSpent() }} onSpent={onSpent} />}
       <div className="card depts">
         {depts.map(([dept, members]) => {
           const flagged = members.filter(statusOf)

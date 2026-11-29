@@ -56,7 +56,7 @@ export default function App() {
       {view === 'investigate' && <Investigate key={runId} runId={runId} onSpent={refresh} />}
       {view === 'report' && <Report run={run} onSpent={refresh} />}
       {view === 'ledger' && <Ledger runId={runId} onSpent={refresh} />}
-      {view === 'company' && <Company key={runId} runId={runId} onOpenCase={id => { history.replaceState(null, '', `#case=${encodeURIComponent(id)}`); setView('report') }} />}
+      {view === 'company' && <Company key={runId} runId={runId} onSpent={refresh} onOpenCase={id => { history.replaceState(null, '', `#case=${encodeURIComponent(id)}`); setView('report') }} />}
       {view === 'review' && <Review key={runId} runId={runId} onOpenCase={(id, run) => { if (run && run !== runId) switchRun(run); history.replaceState(null, '', `#case=${encodeURIComponent(id)}`); setView('report') }} />}
       {view === 'runs' && <Runs runs={runs} current={runId} onSwitch={switchRun} onChanged={refresh} />}
     </>

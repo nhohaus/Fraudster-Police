@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { get } from './api'
+import AccusePerson from './AccusePerson'
 import EntryDrawer from './EntryPanel'
 import { money, roleLabel, severity, severityLabel, sourceLabel } from './format'
 
@@ -34,6 +35,7 @@ export default function Investigate({ runId, onSpent }: { runId: string; onSpent
   const [entry, setEntry] = useState<string | null>(null)
   const [err, setErr] = useState('')
   const [held, setHeld] = useState<Set<string>>(new Set())
+  const [accusing, setAccusing] = useState(false)
 
   const loadHeld = () => get<{ transaction_id: string }[]>(`/api/runs/${runId}/requests`)
     .then(rs => setHeld(new Set(rs.map(r => r.transaction_id)))).catch(() => {})
@@ -127,6 +129,7 @@ export default function Investigate({ runId, onSpent }: { runId: string; onSpent
                 <h1>{sel.name}</h1>
                 <div className="sub">{[sel.title ?? kindLabel[sel.kind ?? ''], sel.department].filter(Boolean).join(' · ')}</div>
               </div>
+              {kind === 'person' && <button className="btn accuse-any" onClick={() => setAccusing(true)}>Accuse {sel.name}…</button>}
               {sel.score > 0 && (
                 <div className="score-big">
                   <b>{Math.round(sel.score)}</b>
@@ -220,6 +223,8 @@ export default function Investigate({ runId, onSpent }: { runId: string; onSpent
         )}
       </section>
 
+      {accusing && sel && kind === 'person' && <AccusePerson runId={runId} person={{ person_id: sel.id, name: sel.name, title: sel.title }}
+        onClose={() => setAccusing(false)} onSent={() => { setAccusing(false); onSpent() }} onSpent={() => { onSpent(); loadHeld() }} />}
       {entry && <EntryDrawer entry={entry} runId={runId} onClose={() => setEntry(null)} onSpent={() => { onSpent(); loadHeld() }} />}
     </div>
   )

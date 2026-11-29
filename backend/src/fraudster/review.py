@@ -62,22 +62,31 @@ def events(dataset: str, keys: list[str]) -> dict[str, list[dict]]:
 
 
 def case_state(dataset: str, run_id: str, person_id: str) -> dict | None:
-    """The latest case of this person in this run: verdict, trial conclusion and when it last changed."""
+    """The latest case of this person in this run: verdict, trial conclusion and when it last changed (None if there is none)."""
+    if not person_id.strip():
+        return None
+    runs.ensure(dataset)
     rows = query_dicts(dataset, """SELECT verdict, reason, assessment, toString(updated_at) AS version FROM run_cases FINAL
                                    WHERE run_id = {r:String} AND person_id = {p:String} ORDER BY updated_at DESC LIMIT 1""",
                        {"r": run_id, "p": person_id})
     if not rows:
         return None
-    t = (json.loads(rows[0]["assessment"] or "{}").get("trial") or {})
+    try:
+        t = (json.loads(rows[0]["assessment"] or "{}") or {}).get("trial") or {}
+    except (ValueError, AttributeError):
+        t = {}
+    t = t if isinstance(t, dict) else {}
     return {"verdict": rows[0]["verdict"], "reason": rows[0]["reason"], "trial": t.get("conclusion"), "trial_reason": t.get("reason", ""),
             "version": rows[0]["version"]}
 
 
 def gate_check(dataset: str, run_id: str, person_id: str) -> tuple[bool, str]:
     """Does the current case pass the gate? (verdict suggested, and the trial agrees when there is one)"""
+    if not person_id.strip():
+        return False, "no person is chosen"
     c = case_state(dataset, run_id, person_id)
     if not c:
-        return False, "there is no case for this person in this run"
+        return False, "there is no case for this person in this run, so the investigation has not tested them"
     if c["verdict"] != "suggested":
         return False, f"the case is '{c['verdict']}': {c['reason']}"
     if c["trial"] and c["trial"] != "suggested":

@@ -93,7 +93,7 @@ export default function AccuseDialog({ a, runId, onClose, onSent, verdict = 'sug
               {override && (
                 <div className="notice danger">
                   <div>
-                    <b>This case did not pass the gate.</b> {(four?.gate_why || reason) && <>The investigation said: “{four?.gate_why || reason}”.</>}
+                    <b>{verdict ? 'This case did not pass the gate.' : 'The investigation has not built a case against this person.'}</b> {(four?.gate_why || reason) && <>The investigation said: “{four?.gate_why || reason}”.</>}
                     {gate && <ul className="gate-fail">
                       <li className={gate.acted ? 'ok' : ''}>{gate.acted ? '✓' : '✕'} a document shows this person acted</li>
                       <li className={gate.money ? 'ok' : ''}>{gate.money ? '✓' : '✕'} a document ties the money to them</li>

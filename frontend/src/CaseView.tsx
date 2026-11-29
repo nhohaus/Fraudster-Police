@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import AccuseDialog, { type Assessment } from './AccuseDialog'
+import AccusePerson, { PersonPicker, type PersonRef } from './AccusePerson'
 import { get } from './api'
 import EntryDrawer from './EntryPanel'
 import { money, sourceLabel } from './format'
@@ -48,6 +49,8 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
   const setDoc = (d: Doc, hl?: string) => isRecord(d.document_id) ? void window.open(recordUrl(d.document_id), '_blank', 'noopener') : setDocState({ d, hl })
   const [entry, setEntry] = useState<string | null>(null)
   const [accuse, setAccuse] = useState(false)
+  const [picking, setPicking] = useState(false)
+  const [picked, setPicked] = useState<PersonRef | null>(null)
   const [openStep, setOpenStep] = useState<Record<string, boolean>>({})
   const peopleData = usePeople(runId, caseId)
 
@@ -205,17 +208,24 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
         </ol>
       </section>
 
-      {c.person.person_id && c.verdict !== 'dismissed' && (
-        <div className="card cp-accuse">
-          <div><b>{c.accused ? 'Already accused' : 'Ready to decide?'}</b>
-            <p className="muted tl-small">The draft cites {c.draft.transaction_ids.length} entries and {c.draft.document_ids.length} documents. You can edit everything before sending; nothing is sent automatically.</p></div>
-          <button className={`btn ${c.verdict === 'suggested' && !c.accused ? 'primary' : ''} big`} onClick={() => setAccuse(true)}>{c.verdict === 'suggested' ? 'Review the accusation…' : 'Accuse against the gate…'}</button>
-        </div>
-      )}
+      <div className="card cp-accuse">
+        <div><b>{c.accused ? 'Already accused' : c.verdict === 'dismissed' ? 'Disagree with the investigation?' : 'Ready to decide?'}</b>
+          <p className="muted tl-small">{c.person.person_id
+            ? <>The draft cites {c.draft.transaction_ids.length} entries and {c.draft.document_ids.length} documents. You can edit everything before sending; nothing is sent automatically.</>
+            : <>This case names no responsible person. Pick who you think is responsible; the case’s entries and documents are filled in. Nothing is sent automatically.</>}</p></div>
+        <button className={`btn ${c.verdict === 'suggested' && !c.accused && c.person.person_id ? 'primary' : ''} big`}
+          onClick={() => c.person.person_id ? setAccuse(true) : setPicking(true)}>
+          {!c.person.person_id ? 'Choose a person to accuse…' : c.verdict === 'suggested' ? 'Review the accusation…' : 'Accuse against the gate…'}</button>
+      </div>
 
       {doc && <DocViewer d={doc.d} highlight={doc.hl} onClose={() => setDocState(null)} />}
       {entry && <EntryDrawer entry={entry} runId={runId} onClose={() => setEntry(null)} onSpent={onSpent} />}
-      {accuse && <AccuseDialog a={{ ...c.assessment, ...c.draft, responsible_person_id: c.person.person_id, responsible_name: c.person.name }}
+      {picking && <PersonPicker runId={runId} onClose={() => setPicking(false)} onPick={p => { setPicking(false); setPicked(p) }}
+        involved={(peopleData?.people ?? []).map(p => ({ person_id: p.person_id, name: p.name, title: p.title }))} />}
+      {picked && <AccusePerson runId={runId} person={picked} verdict={c.verdict} reason={c.reason}
+        base={{ ...c.assessment, ...c.draft, reasoning: '',
+          transaction_ids: c.draft.transaction_ids.length ? c.draft.transaction_ids : [...new Set(c.trail.map(s => s.transaction_id).filter(Boolean) as string[])] }} onClose={() => setPicked(null)} onSent={() => { setPicked(null); onSpent() }} onSpent={onSpent} />}
+      {accuse && <AccuseDialog a={{ ...c.assessment, ...c.draft, ...(c.verdict === 'dismissed' ? { reasoning: '' } : {}), responsible_person_id: c.person.person_id, responsible_name: c.person.name }}
         verdict={c.verdict} reason={c.reason} gate={g}
         runId={runId} onClose={() => setAccuse(false)} onSent={() => { setAccuse(false); onSpent() }} />}
     </div>
