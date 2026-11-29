@@ -18,6 +18,20 @@ Scanned continuously with [Aikido](https://app.aikido.dev). Summary of what prot
 - **Supply chain / runtime:** CI actions are pinned to commit SHAs without persisted credentials; the container runs as
   an unprivileged user; local ClickHouse and the app bind to `127.0.0.1` only.
 
+## Aikido status (rescanned Sunday 29 November, 13:30)
+
+A fresh scan closed five earlier findings (pinned CI actions, non-root container, no persisted git credentials, among others).
+What the dashboard still lists, and where it stands:
+
+- **Fixed in code, waiting for an Aikido "Retest":** the AI-scan findings (authentication, HTML evidence as XSS, CSRF,
+  resource use, path traversal) were last detected before the fixes described above went in; the regular scan does not
+  re-run them. Regression tests are in `backend/tests/test_security.py`.
+- **`pdfjs-dist` 4.10.38 (high, new):** a crafted PDF could inject CSS or stall the viewer. We only render PDFs from the
+  challenge organisers' API, inside the document viewer. The fix is a major upgrade (to 6.x) and is open.
+- **File read findings (medium):** `pbc_client.py` writes its own spend log at a configured path, and `app.py` serves
+  evidence files only for validated IDs from the cache directory, in a sandbox. We consider both false positives.
+- **`assert` used as a check (low):** fixed; the reference client in `analytics/` now raises errors.
+
 ## Accepted risk
 
 - **Cloud Run uses the default Compute service account.** Hackathon accounts cannot edit project-level IAM, so we cannot

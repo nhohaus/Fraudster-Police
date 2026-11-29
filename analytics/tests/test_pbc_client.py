@@ -57,5 +57,5 @@ def test_accuse_guards(client):
     c, _ = client
     c.request('GJ-1')
     assert c.accuse('Zara Example', '1', ['GJ-1'], ['d-1'], 'x' * 60)['correct'] is True
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         c.accuse('Zara Example', '1', ['GJ-1'], ['d-404'], 'x' * 60)

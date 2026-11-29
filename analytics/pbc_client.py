@@ -152,12 +152,17 @@ class AuditClue:
 
     # ---------------- accuse ----------------
     def accuse(self, name, employee_id, transaction_ids, document_ids, reasoning, case_id=None):
-        assert 1 <= len(transaction_ids) <= 100, '1..100 transaction ids'
-        assert 1 <= len(document_ids) <= 20, '1..20 document ids'
-        assert 50 <= len(reasoning) <= 4000, 'reasoning must be 50..4000 characters'
+        # Real checks, not asserts: asserts vanish when Python runs with -O.
+        if not 1 <= len(transaction_ids) <= 100:
+            raise ValueError('1..100 transaction ids')
+        if not 1 <= len(document_ids) <= 20:
+            raise ValueError('1..20 document ids')
+        if not 50 <= len(reasoning) <= 4000:
+            raise ValueError('reasoning must be 50..4000 characters')
         known = {r[0] for r in self._q("SELECT document_id FROM documents WHERE dataset = ?", [self.dataset])}
         missing = set(document_ids) - known
-        assert not missing, f'documents not received from PBC: {missing}'
+        if missing:
+            raise ValueError(f'documents not received from PBC: {missing}')
         payload = {'name': name, 'employee_id': employee_id, 'transaction_ids': transaction_ids,
                    'document_ids': document_ids, 'reasoning': reasoning}
         r = self._call('POST', f'/api/{self.dataset}/accuse', json=payload)
