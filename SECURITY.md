@@ -23,12 +23,14 @@ Scanned continuously with [Aikido](https://app.aikido.dev). Summary of what prot
 A fresh scan closed five earlier findings (pinned CI actions, non-root container, no persisted git credentials, among others).
 What the dashboard still lists, and where it stands:
 
-- **Fixed in code, waiting for an Aikido "Retest":** the two high AI-scan findings (authentication when `APP_PASSWORD` is empty, HTML evidence
-  as XSS) were last detected before the fixes described above went in; the regular scan does not re-run them. The other
-  AI-scan findings (CSRF, resource use, path traversal and similar) are addressed by the measures above but not yet re-checked
-  one by one. Regression tests are in `backend/tests/test_security.py`.
-- **`pdfjs-dist` 4.10.38 (high, new):** a crafted PDF could inject CSS or stall the viewer. We only render PDFs from the
-  challenge organisers' API, inside the document viewer. The fix is a major upgrade (to 6.x) and is open.
+- **Fixed in code, waiting for an Aikido "Retest":** every AI-scan finding still listed was last detected before the
+  fixes went in, and the regular scan does not re-run them. Checked one by one against the code: authentication with an
+  empty `APP_PASSWORD` (fails closed on Cloud Run), HTML evidence as XSS (sandboxed), CSRF on pipeline rebuilds and the
+  Gemini check (custom header), unbounded batches and result sizes (capped), cache path traversal (IDs validated),
+  passwordless local ClickHouse and plain-HTTP serve mode (both bound to `127.0.0.1`), unpinned CI actions (pinned),
+  memo text hiding entries from rules (closed), parallel requests overspending the budget (reserved under a lock).
+  The shared service account and the cross-instance budget race are the accepted risks below.
+- **`pdfjs-dist` (high, new in this scan):** upgraded from 4.10.38 to the patched 6.3.289.
 - **File read findings (medium):** `pbc_client.py` writes its own spend log at a configured path, and `app.py` serves
   evidence files only for validated IDs from the cache directory, in a sandbox. We consider both false positives.
 - **`assert` used as a check (low):** fixed; the reference client in `analytics/` now raises errors.
