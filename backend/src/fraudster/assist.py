@@ -171,13 +171,14 @@ def doc_requests(run_id: str, dataset: str | None = None):
 class DecideBody(BaseModel):
     request_ids: list[str] = Field(..., min_length=1, max_length=50)
     approve: bool
+    note: str = Field("", max_length=300, description="why a person rejected it (shown in the history)")
 
 
 @router.post("/runs/{run_id}/doc-requests/decide")
 def doc_requests_decide(run_id: str, body: DecideBody, dataset: str | None = None):
     """Approve (request through the normal path, logged to the run; the case is then re-assessed and re-tried in
     the background) or reject waiting requests."""
-    return docrequests.decide(_ds(dataset), run_id, body.request_ids, body.approve)
+    return docrequests.decide(_ds(dataset), run_id, body.request_ids, body.approve, body.note)
 
 
 @router.post("/runs/{run_id}/investigation/stop")

@@ -691,3 +691,26 @@ table.simple td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .dv-csv tr.cur td { outline: 2px solid var(--med); outline-offset: -2px; }
 .dv-meta { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); gap: 4px 16px; margin: 0; font-size: 12px; }
 .dv-meta dt { color: var(--muted); } .dv-meta dd { margin: 0 0 4px; }
+/* document requests */
+.dr-banner.waiting { border-color: var(--med); }
+.dr-bulk { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 8px; }
+.dr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.dr-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.dr-row > .dr-main { min-width: 0; }
+.docreqs.compact .dr-row, .dr-row:not(:has(> input)) { grid-template-columns: 1fr auto; }
+.dr-row.approved { border-color: var(--med); }
+.dr-row.done, .dr-row.rejected, .dr-row.superseded { background: var(--panel-2); }
+.dr-top { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.dr-top .mono { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+.dr-cost { font-size: 11px; font-weight: 650; padding: 1px 8px; border-radius: 20px; background: var(--med-soft); color: var(--med); }
+.dr-cost.free { background: var(--low-soft); color: var(--ok); }
+.dr-reason { margin: 4px 0; font-size: 14px; }
+.dr-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.dr-reject { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.dr-reject .search { flex: 1; min-width: 180px; }
+.dr-case { display: grid; gap: 8px; }
+.cc-origin { margin: 6px 0 0; }
+.cc-origin .tag { margin-right: 4px; }
+.spinner.sm { width: 10px; height: 10px; border-width: 2px; vertical-align: -1px; margin-right: 4px; }
+@media (max-width: 600px) { .dr-row, .docreqs.compact .dr-row, .dr-row:not(:has(> input)) { grid-template-columns: 1fr; } .dr-row > input { justify-self: start; } .dr-actions { justify-content: flex-start; } }
+.dr-banner .card-head { flex-wrap: wrap; text-align: left; } .dr-banner .card-head h2 { white-space: nowrap; } .dr-banner .card-head p { margin-left: 0; flex: 1 1 260px; }

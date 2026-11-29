@@ -441,3 +441,25 @@ def person_draft(run_id: str, person_id: str, dataset: str | None = None):
                 for r in mine if r["entry_number"] not in held][:10]
     return {"person": p[0], "held": out_held, "transaction_ids": [e["transaction_id"] for e in out_held],
             "document_ids": list(dict.fromkeys(docs))[:20], "not_held": not_held, "not_held_total": sum(1 for r in mine if r["entry_number"] not in held)}
+
+
+@router.get("/runs/{run_id}/lead-origins")
+def lead_origins(run_id: str, dataset: str | None = None):
+    """Why each lead of the run was raised: its branches (e.g. 'Document actor', 'Pattern actor'), which lead's documents
+    revealed it, and the pattern it showed. Keyed 'lead_type:lead_id' (the newest result per lead)."""
+    d = _ds(dataset)
+    if "run_leads" not in _tables(d):
+        return {}
+    out = {}
+    for r in query_dicts(d, """SELECT lead_type, lead_id, argMax(result, at) AS result FROM run_leads FINAL
+                               WHERE run_id = {r:String} GROUP BY lead_type, lead_id""", {"r": run_id}):
+        try:
+            x = json.loads(r["result"])
+        except ValueError:
+            continue
+        b = [y for y in x.get("branches") or [] if y]
+        if b or x.get("discovered_by") or x.get("pattern"):
+            out[f"{r['lead_type']}:{r['lead_id']}"] = {"branches": b, "discovered_by": x.get("discovered_by", ""),
+                                                      "pattern": x.get("pattern"), "entries": (x.get("entries") or [])[:20],
+                                                      "followup": bool(x.get("followup"))}
+    return out

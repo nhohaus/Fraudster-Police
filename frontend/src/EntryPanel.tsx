@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { get, post } from './api'
+import { requestsChanged } from './DocRequests'
 import { openDocuments } from './DocumentViewer'
 import { money, sourceLabel } from './format'
 
@@ -45,7 +46,7 @@ export default function EntryDrawer({ entry, runId, onClose, onSpent }: { entry:
     setBusy(true)
     try {
       const r = await post<{ results: PbcResult[] }>('/api/pbc', { transaction_ids: [entry], confirm_spend: true, run_id: runId })
-      setDocs(r.results[0]); onSpent()
+      setDocs(r.results[0]); onSpent(); requestsChanged()
     } catch (e) { setErr(String(e)) } finally { setBusy(false) }
   }
 

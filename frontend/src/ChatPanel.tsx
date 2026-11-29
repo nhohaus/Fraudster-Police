@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { get, post } from './api'
+import { requestsChanged } from './DocRequests'
 import EntryDrawer from './EntryPanel'
 import { isRecord } from './caseInsights'
 import { openDocuments, openRecordFile } from './DocumentViewer'
@@ -44,7 +45,7 @@ export default function ChatPanel({ runId, caseId = '', personId = '', subject, 
     setRequested(r => ({ ...r, [tx]: 'busy' }))
     try {
       await post('/api/pbc', { transaction_ids: [tx], confirm_spend: true, run_id: runId })
-      setRequested(r => ({ ...r, [tx]: 'done' })); onSpent()
+      setRequested(r => ({ ...r, [tx]: 'done' })); onSpent(); requestsChanged()
     } catch (e) { setRequested(r => ({ ...r, [tx]: String(e) })) }
   }
   const docsOf = (id: string) => {

@@ -128,7 +128,7 @@ def _rework_async(dataset: str, run_id: str, row: dict) -> None:
     threading.Thread(target=work, daemon=True, name=f"docreq-{row['request_id']}").start()
 
 
-def decide(dataset: str, run_id: str, request_ids: list[str], approve: bool) -> dict:
+def decide(dataset: str, run_id: str, request_ids: list[str], approve: bool, note: str = "") -> dict:
     """A person approves (request through the normal path, logged to the run, then re-assess the lead and re-run
     the trial) or rejects waiting requests."""
     out = []
@@ -138,7 +138,7 @@ def decide(dataset: str, run_id: str, request_ids: list[str], approve: bool) -> 
             out.append({"request_id": rid, "status": row["status"] if row else "unknown"})
             continue
         if not approve:
-            _set(dataset, row, "rejected", "rejected by a person")
+            _set(dataset, row, "rejected", f"rejected by a person: {note.strip()}" if note.strip() else "rejected by a person")
             out.append({"request_id": rid, "status": "rejected"})
             continue
         c = PbcClient(dataset)

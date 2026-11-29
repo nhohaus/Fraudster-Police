@@ -5,15 +5,16 @@ import AccusePerson, { PersonPicker, type PersonRef } from './AccusePerson'
 import { get } from './api'
 import EntryDrawer from './EntryPanel'
 import { openDocuments, openRecordFile } from './DocumentViewer'
+import DocRequests, { type DocRequest, useDocRequests } from './DocRequests'
 import { money, sourceLabel } from './format'
-import { type Check, type Doc, type Step, approvalSetByOther, isBooks, isRecord, docsFor, docIndex, gate, moneyFlow, mockTrial, nextStep, normalizeTrial, roles, story, strength } from './caseInsights'
+import { type Check, type Doc, type Step, type LeadOrigin, approvalSetByOther, isBooks, isRecord, docsFor, originText, docIndex, gate, moneyFlow, mockTrial, nextStep, normalizeTrial, roles, story, strength } from './caseInsights'
 import { Claim, ForAndAgainst, GatePills, NextCheck, Roles, StoryAndMoney, StrengthBar, kindIcon, pretty } from './CaseSections'
 import CasePeople, { usePeople } from './CasePeople'
 import CaseMap from './CaseMap'
 import { caseSteps } from './caseInsights'
 
 export type CaseFile = {
-  case_id: string; verdict: 'suggested' | 'review' | 'dismissed'; reason: string; confidence: number
+  case_id: string; verdict: 'suggested' | 'review' | 'unfinished' | 'dismissed'; reason: string; confidence: number
   person: { person_id: string; name: string; title?: string; department?: string }
   headline: string
   lead: { type: string; id: string; name: string; also_via: string[]; why_flagged: { rule: string; title: string; weight: number; innocent: string; hits: number }[] }
@@ -30,7 +31,7 @@ export type CaseFile = {
   trial?: unknown
 }
 
-const verdictLabel = { suggested: 'Suggested accusation', review: 'Needs your judgement', dismissed: 'Dismissed' }
+const verdictLabel = { suggested: 'Suggested accusation', review: 'Needs your judgement', unfinished: 'Needs more documents', dismissed: 'Dismissed' }
 const linkLabel: Record<string, string> = {
   BANK_DETAILS_CHANGED_BY: 'changed the bank details', SUPPLIER_BANK_CHANGED: 'changed the supplier’s bank details',
   RECORD_CREATED_BY: 'created the record', ACCOUNT_FIRST_PAID_FOR_OTHER: 'the account was first used for their own pay',
@@ -55,16 +56,24 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
   const [openStep, setOpenStep] = useState<Record<string, boolean>>({})
   const peopleData = usePeople(runId, caseId)
 
+  const req = useDocRequests(runId)
+  const [lo, setLo] = useState<LeadOrigin | undefined>()
+  const load = () => get<CaseFile>(`/api/runs/${runId}/cases/${encodeURIComponent(caseId)}`).then(setC).catch(e => setErr(String(e)))
   useEffect(() => {
     setC(null)
     get<CaseFile>(`/api/runs/${runId}/cases/${encodeURIComponent(caseId)}`).then(x => {
       setC(x); setOpenStep(Object.fromEntries(x.trail.filter(s => s.held).slice(0, 2).map(s => [s.transaction_id, true])))
     }).catch(e => setErr(String(e)))
+    get<Record<string, LeadOrigin>>(`/api/runs/${runId}/lead-origins`).then(o => setLo(o[caseId])).catch(() => {})
   }, [runId, caseId])
+  // A request of this case was re-checked: show the new verdict.
+  const doneHere = (req.data?.requests ?? []).filter(r => r.status === 'done' && `${r.lead_type}:${r.lead_id}` === caseId).length
+  useEffect(() => { if (doneHere) load() }, [doneHere])  // eslint-disable-line react-hooks/exhaustive-deps
 
   if (err) return <div className="ledger"><button className="linkish" onClick={onBack}>← Back to the report</button><div className="notice">{err}</div></div>
   if (!c) return <div className="ledger"><button className="linkish" onClick={onBack}>← Back to the report</button><p className="muted">Opening the case… (writing a short summary the first time)</p></div>
 
+  const origin = originText(lo, c.assessment as unknown as Record<string, unknown>)
   const checks: [string, string, Check][] = [
     ['Did they act?', 'requested, approved, changed or created something themselves', c.checks.knowledge],
     isBooks(c)
@@ -115,7 +124,14 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
         {c.verdict !== 'dismissed' && <StrengthBar s={strength(c)} />}
       </header>
 
-      {c.verdict === 'review' && <NextCheck n={nextStep(c.reason, c.assessment, trial)} onEntry={openEntry} />}
+      {(c.verdict === 'review' || c.verdict === 'unfinished') && <NextCheck n={nextStep(c.reason, c.assessment, trial)} onEntry={openEntry} />}
+      {(() => {  // documents this case asked for that a person must approve, right where "what would settle it" is
+        const mine = (r: DocRequest) => `${r.lead_type}:${r.lead_id}` === c.case_id || (!!c.person.person_id && r.person_id === c.person.person_id)
+        const n = (req.data?.requests ?? []).filter(r => mine(r) && (r.status === 'waiting' || r.status === 'approved')).length
+        return n > 0 && <div className="card dr-case"><b className="nc-label">Documents that would settle it · waiting for your approval</b>
+          <DocRequests runId={runId} req={req} only={mine} compact onSpent={() => { onSpent(); load() }} /></div>
+      })()}
+      {origin && <p className="cc-origin tl-small"><span className="tag">{lo?.branches.find(b => b.endsWith('actor')) ?? 'Pattern actor'}</span> {origin}</p>}
 
       <section className="cp-section">
         <h2>The case in three questions</h2>

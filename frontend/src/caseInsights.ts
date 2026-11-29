@@ -11,7 +11,7 @@ export type Step = {
   ledger: { date: string; source: string; memo: string; amount: number; preparer: string; approver: string } | null
 }
 type CaseLike = {
-  verdict: 'suggested' | 'review' | 'dismissed'; reason: string
+  verdict: 'suggested' | 'review' | 'unfinished' | 'dismissed'; reason: string
   person: { person_id: string; name: string }
   checks: { knowledge: Check; money_link: Check; concealment: Check }
   money_link_from_document: string
@@ -308,4 +308,36 @@ export function gate(a: { knowledge?: { met?: boolean }; benefit?: { met?: boole
 export function approvalSetByOther(s: Step): string {
   const l = s.hard_links.find(x => x.link_type === 'APPROVAL_SET_BY_OTHER')
   return l ? stripId(l.person_hint) : ''
+}
+
+// ---------------------------------------------------------------- where a lead came from (B's mid-run actors)
+
+export type LeadOrigin = { branches: string[]; discovered_by?: string; entries?: string[]; pattern?: { act?: string; entries?: string[]; counterparties?: string[] | number } | null; followup?: boolean }
+type RoleNormal = { act?: string; title?: string; count?: number; peers?: Record<string, number>; peer_average?: number | null; ratio_to_peers?: number | null }
+const ACTS: Record<string, string> = {
+  HOLD_RELEASED_BY: 'releasing payment holds', CONTROL_OVERRIDDEN_BY: 'overriding a control', BANK_DETAILS_CHANGED_BY: 'changing bank details',
+  ACCOUNT_KEYED_BY: 'keying payee bank accounts', SUPPLIER_ONBOARDED_BY: 'onboarding suppliers', SUPPLIER_BANK_CHANGED: 'changing supplier bank details',
+  APPROVAL_SET_BY_OTHER: "setting approvals under someone else's id", SELF_APPROVAL_RECORDED: 'approving their own entries',
+  LEAVER_REACTIVATED_BY: 'reactivating leavers', INSTRUCTION_BY: 'giving payment instructions', RECORD_CREATED_BY: 'creating records',
+  CLAIM_SUBMITTED_BY: 'submitting claims', REQUESTED_AND_ACCEPTED: 'requesting and accepting changes',
+}
+export const actWords = (a = '') => ACTS[a] ?? a.toLowerCase().replace(/_by$/, '').replace(/_/g, ' ')
+
+/** One plain sentence on why a Pattern actor or Document actor lead was raised, with the peers of the same title. */
+export function originText(o: LeadOrigin | undefined, a: Record<string, unknown>): string {
+  const pattern = (a.pattern as LeadOrigin['pattern']) ?? o?.pattern
+  const rn = a.role_normal as RoleNormal | undefined
+  const branches = o?.branches ?? []
+  const isPattern = branches.includes('Pattern actor') || !!pattern
+  const isDoc = branches.includes('Document actor')
+  if (!isPattern && !isDoc) return ''
+  const act = actWords(pattern?.act || rn?.act)
+  const n = pattern?.entries?.length ?? rn?.count ?? o?.entries?.length ?? 0
+  const cps = Array.isArray(pattern?.counterparties) ? pattern!.counterparties.length : typeof pattern?.counterparties === 'number' ? pattern.counterparties : 0
+  const peers = rn?.peers ? Object.keys(rn.peers).length : 0
+  const peerText = rn?.title && peers
+    ? ` Other ${rn.title}s (${peers}): ${rn.peer_average != null ? `${Math.round(rn.peer_average * 10) / 10} on average` : 'none seen'}${rn.ratio_to_peers ? `, so ${rn.ratio_to_peers}× their usual` : ''}.`
+    : rn?.title ? ` No other ${rn.title} to compare with.` : ''
+  if (isPattern) return `Found because the documents show them ${act || 'acting'} on ${n} entr${n === 1 ? 'y' : 'ies'}${cps ? ` across ${cps} counterpart${cps === 1 ? 'y' : 'ies'}` : ''}.${peerText}`
+  return `Found in the documents of ${o?.discovered_by ? `the ${o.discovered_by} lead` : 'another lead'}: they are shown ${act || 'acting'}${n ? ` on ${n} entr${n === 1 ? 'y' : 'ies'}` : ''}.${peerText}`
 }
