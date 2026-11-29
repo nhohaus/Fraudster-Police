@@ -591,6 +591,28 @@ def extract(dataset: str, tx: str, refresh: bool = False) -> list[dict]:
     return found
 
 
+def refresh_stale(dataset: str, seconds: float = 90) -> int:
+    """Recompute links for held entries whose latest extraction is from an older parser version (or missing).
+    The planner reads only current links, so without this a parser change hides every entry read before it
+    (Practice: the entries that showed Cyrus keying the payee and approving as someone else). Rule-based and
+    free (downloads are not metered); bounded in time, the rest are recomputed when read. Returns entries done."""
+    ensure(dataset)
+    held = held_entries(dataset)
+    if not held:
+        return 0
+    fresh = {r["transaction_id"] for r in query_dicts(dataset, f"SELECT DISTINCT transaction_id FROM hard_links WHERE version >= {VERSION}")}
+    done, until = 0, time.time() + seconds
+    for tx in [t for t in held if t not in fresh]:
+        if time.time() > until:
+            break
+        try:
+            extract(dataset, tx, refresh=True)
+            done += 1
+        except Exception as e:  # noqa: BLE001 - one entry must not stop the planner
+            print(f"[hard_links] refresh {tx}: {e}")
+    return done
+
+
 def held_entries(dataset: str) -> list[str]:
     from .pbc_client import PbcClient
     c = PbcClient(dataset)

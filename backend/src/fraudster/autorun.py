@@ -320,6 +320,11 @@ def _plan(job: Job) -> list[dict]:
         lead["entries"] = by_lead.get((lead["lead_type"], lead["lead_id"]), [])
         lead["branches"] = ["Score"]
     # The score stream goes first so the strongest leads by score still start the run.
+    try:  # links parsed by an older version are invisible to _document_actors: bring them up to date first
+        if (n_fresh := hard_links.refresh_stale(job.dataset)):
+            job.event(f"Re-read {n_fresh} held entries with the current document rules")
+    except Exception as e:  # noqa: BLE001 - planning goes on with what is current
+        print(f"[autorun] refresh of held links failed: {e}")
     return plan_leads([scored, _document_actors(job.dataset), *branches.values()], n, skip_people, skip_leads,
                       skip_entries)
 
