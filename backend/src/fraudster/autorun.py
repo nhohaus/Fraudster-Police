@@ -29,6 +29,7 @@ import time
 import traceback
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from itertools import zip_longest
 
@@ -55,7 +56,8 @@ DDL = [
     """CREATE TABLE IF NOT EXISTS run_job_stops (run_id String, job_id String, at DateTime64(3))
     ENGINE = MergeTree ORDER BY (run_id, job_id)""",
 ]
-ALIVE_SECONDS = 300  # a running job writes an event at least every few minutes; silence longer than this = gone
+ALIVE_SECONDS = 300
+HEARTBEAT_SECONDS = 60  # a running job reports at least this often while a lead is in a long step  # a running job writes an event at least every few minutes; silence longer than this = gone
 
 PER_LEAD = 2
 WORKERS = 10          # most leads worked on at once (early on, when many people are still missing)
@@ -101,6 +103,8 @@ class Job:
                          "suggested": 0, "review": 0, "dismissed": 0, "events": []}
         self.status, self.phase = "running", "plan"
         self.cap_reached = False
+        self._steps: dict[int, tuple[str, float]] = {}  # worker thread -> (what it is doing, since)
+        self._last_event = time.time()
         self._stop_checked, self._stopped = 0.0, False
         self.save("running", "plan")
 
@@ -112,8 +116,32 @@ class Job:
                                              {"j": self.job_id}))
         return self._stopped
 
+    @contextmanager
+    def step(self, label: str):
+        """Mark a long step (request, AI reading, assessment, trial) so the heartbeat can report it."""
+        me = threading.get_ident()
+        with self.lock:
+            self._steps[me] = (label, time.time())
+        try:
+            yield
+        finally:
+            with self.lock:
+                self._steps.pop(me, None)
+
+    def heartbeat(self, every: float = HEARTBEAT_SECONDS) -> None:
+        """Background: while the job runs, a "still working" event whenever nothing was reported for `every` s."""
+        while self.status == "running":
+            time.sleep(min(every / 3, 20))
+            with self.lock:
+                quiet = time.time() - self._last_event
+                steps = sorted(self._steps.values(), key=lambda s: s[1])
+            if steps and quiet >= every:
+                now = time.time()
+                self.event("Still working: " + "; ".join(f"{label} ({int(now - since)} s)" for label, since in steps[:4]))
+
     def event(self, text: str) -> None:
         with self.lock:
+            self._last_event = time.time()
             self.progress["events"] = ([*self.progress["events"], {"at": _now().strftime("%H:%M:%S"), "text": text}])[-80:]
         self.save(self.status, self.phase)  # persist at once so the UI moves live
 
@@ -304,7 +332,8 @@ def _request(job: Job, client_: PbcClient, tx: str) -> bool:
         return False
     was_cached = client_.cached(tx) is not None
     try:
-        res = client_.fetch([tx])
+        with _step(job, f"requesting {tx}"):
+            res = client_.fetch([tx])
     except BudgetExceeded as e:  # the client's hard unit cap: no more new entries in this process
         if not job.cap_reached:
             job.cap_reached = True
@@ -316,11 +345,17 @@ def _request(job: Job, client_: PbcClient, tx: str) -> bool:
     return ok
 
 
+def _step(job, label: str):
+    """job.step(label) when the job has one (tests pass light stand-ins)."""
+    return job.step(label) if hasattr(job, "step") else nullcontext()
+
+
 def _read(job: Job, name: str, tx: str) -> None:
     """AI reading of a requested entry. A failure (download or Gemini limits) must not lose the lead and its spent
     unit: the assessment falls back to the rule-based links, and the reading is retried next time it is read."""
     try:
-        evidence.extract(job.dataset, tx)
+        with _step(job, f"{name}: reading the documents of {tx}"):
+            evidence.extract(job.dataset, tx)
     except Exception as e:  # noqa: BLE001
         job.event(f"{name}: reading {tx} failed ({str(e)[:120]}); continuing with rule-based links")
 
@@ -338,7 +373,8 @@ def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
             break
         spent += 1
         _read(job, name, tx)
-        assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name, set(entries))
+        with _step(job, f"{name}: assessing"):
+            assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name, set(entries))
         job.event(f"{name}: {tx} -> {assessment.get('summary', '')}")
         if assessment.get("recommendation") != "request_more":
             break
@@ -348,7 +384,8 @@ def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
         nxt = [e for e in assessment.get("next_entries", []) if e in allowed and e not in entries]
         entries = nxt + entries
     if assessment is None:  # nothing requested (budget/stop) but maybe documents already held
-        assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name, set(entries))
+        with _step(job, f"{name}: assessing"):
+            assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name, set(entries))
     assessment, spent = _try(job, client_, lead, assessment, spent)
     result = {**lead, "assessment": assessment, "spent": spent}
     client(job.dataset).insert("run_leads", [[job.run_id, job.job_id, lead["lead_type"], lead["lead_id"], name, spent,
@@ -375,7 +412,8 @@ def _try(job: Job, client_: PbcClient, lead: dict, a: dict, spent: int) -> tuple
         _try_co(job, lead, a)  # the main person failing does not clear the others
         return a, spent
     name = lead["lead_name"]
-    a["trial"] = trial.run(job.dataset, job.run_id, lead, a)
+    with _step(job, f"{name}: pro/contra trial"):
+        a["trial"] = trial.run(job.dataset, job.run_id, lead, a)
     job.event(f"{name}: trial -> {a['trial']['conclusion']}: {a['trial']['reason'][:160]}")
     _try_co(job, lead, a)
     settle = a["trial"].get("settling_entry")
@@ -389,14 +427,16 @@ def _try(job: Job, client_: PbcClient, lead: dict, a: dict, spent: int) -> tuple
     spent += 1
     _read(job, name, tx)
     first = a["trial"]
-    b = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name,
-                            {*lead.get("entries", []), *a.get("transaction_ids", []), tx})
+    with _step(job, f"{name}: assessing again after {tx}"):
+        b = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name,
+                                {*lead.get("entries", []), *a.get("transaction_ids", []), tx})
     b["transaction_ids"] = list(dict.fromkeys([*b.get("transaction_ids", []), tx]))
     _annotate(job.dataset, [{"assessment": b}])
     if _verdict(b, require_trial=False)[0] != "suggested":
         b["trial"] = {**first, "rounds": 2, "reason": f"{first['reason']} (after requesting {tx}, the case no longer holds)"}
         return b, spent
-    b["trial"] = trial.run(job.dataset, job.run_id, lead, b, rounds=2)
+    with _step(job, f"{name}: second trial"):
+        b["trial"] = trial.run(job.dataset, job.run_id, lead, b, rounds=2)
     b["trial"]["settling_entry"] = b["trial"].get("settling_entry") or {**settle, "requested": True}
     job.event(f"{name}: trial after {tx} -> {b['trial']['conclusion']}: {b['trial']['reason'][:160]}")
     _try_co(job, lead, b)
@@ -407,7 +447,8 @@ def _try_co(job: Job, lead: dict, a: dict) -> None:
     """Each other person named as also responsible gets their own trial if their own case passes the verdict."""
     for i, p in enumerate(persons(a)[1:]):
         if _verdict(p, require_trial=False)[0] == "suggested":
-            a["also_responsible"][i]["trial"] = trial.run(job.dataset, job.run_id, lead, p)
+            with _step(job, f"{lead['lead_name']}: trial of {p['responsible_name']}"):
+                a["also_responsible"][i]["trial"] = trial.run(job.dataset, job.run_id, lead, p)
             job.event(f"{lead['lead_name']}: trial of {p['responsible_name']} -> {a['also_responsible'][i]['trial']['conclusion']}")
 
 
@@ -489,6 +530,7 @@ def _annotate(dataset: str, results: list[dict]) -> None:
     pids = sorted({p for r in results for p in [r["assessment"].get("responsible_person_id") or "",
                                                  *[c.get("person_id") or "" for c in r["assessment"].get("also_responsible") or []]] if p})
     processors = _processors(dataset, pids)
+    payee_of = _own_payee_entries(dataset, txs)
     for r in results:
         a = r["assessment"]
         actors = {t: set(by_tx.get(t, set())) for t in a.get("transaction_ids") or []}
@@ -499,9 +541,52 @@ def _annotate(dataset: str, results: list[dict]) -> None:
                 actors[link["transaction_id"]] -= set(used[:1])
                 actors[link["transaction_id"]] |= set(changer[:1])
         a["entry_actors"] = sorted(set().union(*actors.values())) if actors else []
+        a["own_payee_entries"] = sorted(t for t in actors if payee_of.get(t) and payee_of[t] == a.get("responsible_person_id"))
         a["processors"] = sorted(processors & {a.get("responsible_person_id") or "",
                                                *[c.get("person_id") or "" for c in a.get("also_responsible") or []]})
         a["target_rules"] = sorted(set(a.get("target_rules") or []).union(*[rules.get(t, set()) for t in actors]))
+
+
+def _own_payee_entries(dataset: str, txs: list[str]) -> dict[str, str]:
+    """Entry -> the employee it pays as a reimbursement or salary (expense claims, payslips)."""
+    out: dict[str, str] = {}
+    for table in ("expense_claims", "payroll"):
+        try:
+            for r in query_dicts(dataset, f"SELECT entry_number, employee_id FROM {table} WHERE entry_number IN {{t:Array(String)}}",
+                                 {"t": txs}):
+                if r.get("employee_id"):
+                    out[r["entry_number"]] = r["employee_id"]
+        except Exception as e:  # noqa: BLE001 - table missing / test stub
+            print(f"[autorun] {table} payees unavailable: {e}")
+    return out
+
+
+# Documents that show an expense was overclaimed (more than the receipt, twice, did not happen, fictitious).
+OVERCLAIM_LINKS = {"CLAIM_EXCEEDS_RECEIPT"}
+OVERCLAIM_WARNINGS = {"AP: receipt differs from claim"}
+
+
+def _reimbursement_case(a: dict) -> bool:
+    """The case's money is a reimbursement or salary paid to the person themselves (their own registered account:
+    the normal flow), and no document ties other money to them."""
+    pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
+    if not a.get("own_payee_entries"):
+        return False
+    other_money = [x for x in _links(a) if x.get("strength") == "hard" and x.get("link_type") in MONEY_LINKS - OVERCLAIM_LINKS
+                   and _names(x, pid, name)]
+    return not other_money
+
+
+def _overclaim_documented(a: dict) -> bool:
+    pid, name = a.get("responsible_person_id") or "", a.get("responsible_name") or ""
+    own = set(a.get("own_payee_entries") or [])
+    if any(x.get("link_type") in OVERCLAIM_LINKS and _names(x, pid, name) for x in _links(a)):
+        return True
+    if any(x.get("link_type") == "STAFF_WARNING" and x.get("detail") in OVERCLAIM_WARNINGS
+           and (not x.get("transaction_id") or x.get("transaction_id") in own) for x in _links(a)):
+        return True
+    o = a.get("overclaim") or {}
+    return bool(o.get("met") and o.get("document_ids"))
 
 
 def _processors(dataset: str, pids: list[str]) -> set[str]:
@@ -589,6 +674,11 @@ def _verdict(a: dict, require_trial: bool | None = None) -> tuple[str, str]:
     if require_trial is None:
         require_trial = settings().trial_enabled
     met = [k for k in ("knowledge", "benefit", "concealment") if (a.get(k) or {}).get("met")]
+    reimbursed = a.get("scheme_kind") != "books_misstated" and _reimbursement_case(a)
+    if reimbursed and not _overclaim_documented(a):
+        # paid into their own registered account: the normal flow for a claim or a payslip, not a money link
+        met = [k for k in met if k != "benefit"]
+        a["money_link_note"] = "reimbursement to the person's own account is the normal flow; no documented overclaim"
     link = _hard_money_link(a)
     if link and "benefit" not in met:
         met.append("benefit")  # the document link counts as the money link even if the AI judged it unproven
@@ -612,6 +702,9 @@ def _verdict(a: dict, require_trial: bool | None = None) -> tuple[str, str]:
     if "knowledge" not in met:
         return "review", "no document shows this person acted (money received alone can be a mis-sent payment)" + pointer
     if "benefit" not in met:
+        if reimbursed:
+            return "review", ("paid into their own registered account as a reimbursement (the normal flow): no document "
+                              "shows an overclaim (more than the receipt, twice, an expense that did not happen)")
         return "review", "no document ties the money to this person (control breach only: decoy risk)"
     if len(met) < 2:
         return "review", f"only {len(met)} of 3 checks met"
@@ -710,6 +803,7 @@ def _run(job: Job) -> None:
                   + (f"; skipping {len(skipped)} people already accused" if skipped else ""))
         job.save("running", "investigating")
         shared = PbcClient(job.dataset)  # one client: one rate limiter for all workers
+        threading.Thread(target=job.heartbeat, daemon=True, name=f"autorun-heartbeat-{job.job_id}").start()
         results, found, active = [], set(), {}
         with ThreadPoolExecutor(WORKERS) as pool:
             while queue or active:

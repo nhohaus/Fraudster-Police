@@ -82,6 +82,11 @@ class Assessment(BaseModel):
     motive: Criterion = Field(default_factory=lambda: Criterion(met=False, evidence=""),
                               description="books_misstated only: a documented target, bonus, incentive or covenant that "
                                           "the misstatement serves (incentive statements, minutes, covenant certificates)")
+    overclaim: Criterion = Field(default_factory=lambda: Criterion(met=False, evidence=""),
+                                 description="Expense or payroll paid to the person's OWN registered account: is there a "
+                                             "document showing they claimed more than the expense, the same receipt or "
+                                             "expense twice, an expense a document shows did not happen, or a fictitious "
+                                             "receipt? Being reimbursed into one's own account is the normal flow.")
     also_responsible: list[CoResponsible] = Field(
         default_factory=list, description="Other people who also took part (a scheme may need two), each with their own act")
     bystanders: list[Bystander] = Field(default_factory=list, description="People on the entries who are not responsible, and why")
@@ -141,7 +146,11 @@ instructed it, overrode a hold, signed it off), a documented motive (a target, b
 serves: incentive statements, board or management minutes, covenant certificates - the company records below are
 free to cite by their rec:... id), and concealment or a reversal or credit after the period end. Genuine returns,
 bill-and-hold contracts, real capital purchases, documented shrinkage and normal accruals are innocent.
-If two people each did their own part, name the second one in also_responsible with their act."""
+If two people each did their own part, name the second one in also_responsible with their act.
+An expense claim or payslip paid into the claimant's or employee's OWN registered account is the normal flow, not
+a money link. For such cases the money link is a documented overclaim (overclaim): more than the receipt, the same
+receipt or expense claimed twice, an expense a document shows did not happen, a fictitious receipt. Many claims
+just under an approval limit are not a breach when the policy allows that claim type without a receipt."""
 
 
 # ---------- storage ----------
@@ -343,7 +352,7 @@ def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: s
               + f"\nDocument ids you may cite: {sorted(docs)}")
     a = _ask(settings().gemini_model, SYSTEM_ASSESS, prompt, Assessment)
     a["document_ids"] = [d for d in a.get("document_ids", []) if d in docs][:20]
-    for k in ("knowledge", "benefit", "concealment", "motive"):
+    for k in ("knowledge", "benefit", "concealment", "motive", "overclaim"):
         if isinstance(a.get(k), dict):
             a[k]["document_ids"] = [d for d in a[k].get("document_ids", []) if d in docs]
     a["transaction_ids"] = [t for t in a.get("transaction_ids", []) if t in held_ids or t in lead_entries][:100]

@@ -317,3 +317,40 @@ def test_failed_reading_does_not_lose_the_lead(monkeypatch):
     job = _CapJob()
     autorun._read(job, "Lead", "GJ-1")  # no exception
     assert "reading GJ-1 failed" in job.events[0]
+
+
+def _claim(**over):
+    a = {"responsible_name": "Lee", "responsible_person_id": "p-15", "confidence": 0.9, "recommendation": "accuse",
+         "knowledge": {"met": True, "document_ids": ["doc-claim"]}, "benefit": {"met": True, "document_ids": ["doc-bank"]},
+         "concealment": {"met": True}, "transaction_ids": ["GJ-7"], "entry_actors": ["p-15"],
+         "own_payee_entries": ["GJ-7"], "reasoning": "x" * 80,
+         "links": [{"link_type": "CLAIM_SUBMITTED_BY", "strength": "soft", "person_hint": "Lee (p-15)", "document_ids": ["doc-claim"]}]}
+    a.update(over)
+    return a
+
+
+def test_reimbursement_into_own_account_is_not_a_money_link():
+    verdict, reason = autorun._verdict(_claim())
+    assert verdict == "review" and "own registered account" in reason
+
+
+def test_documented_overclaim_is_the_money_link_for_a_reimbursement():
+    warn = {"link_type": "STAFF_WARNING", "strength": "soft", "person_hint": "", "transaction_id": "GJ-7",
+            "detail": "AP: receipt differs from claim", "document_ids": ["doc-mail"]}
+    assert autorun._verdict(_claim(links=_claim()["links"] + [warn]))[0] == "suggested"
+    assert autorun._verdict(_claim(overclaim={"met": True, "document_ids": ["doc-receipt"]}))[0] == "suggested"
+    assert autorun._verdict(_claim(overclaim={"met": True, "document_ids": []}))[0] == "review"  # needs a document
+
+
+def test_heartbeat_reports_long_steps(monkeypatch):
+    job = autorun.Job.__new__(autorun.Job)
+    import threading
+    import time
+    job.lock, job.status, job._steps, job._last_event = threading.Lock(), "running", {}, time.time() - 120
+    events = []
+    job.event = lambda text: (events.append(text), setattr(job, "status", "done"))
+    with job.step("Lead: assessing"):
+        monkeypatch.setattr(autorun.time, "sleep", lambda s: None)
+        job.heartbeat(every=60)
+    assert events and "Still working: Lead: assessing" in events[0]
+    assert job._steps == {}

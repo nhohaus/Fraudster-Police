@@ -33,8 +33,8 @@ def gemini() -> genai.Client:
     return _client
 
 
-TIMEOUT_MS = 180_000   # one Gemini call; a hung call must not block a worker for ever
-RETRIES = 4
+TIMEOUT_MS = 150_000   # one Gemini call; a hung call must not block a worker for ever
+RETRIES = 3            # our retries only (the SDK's own hidden retries are switched off): worst case ~8 min
 
 
 def call(model: str, contents, config: types.GenerateContentConfig):
@@ -49,7 +49,7 @@ def call(model: str, contents, config: types.GenerateContentConfig):
                                                  "connection", "reset", "closed", "internal"))
             if not transient or attempt == RETRIES - 1:
                 raise
-            time.sleep(min(60, 4 * 2**attempt) + random.uniform(0, 2))
+            time.sleep(min(30, 5 * 2**attempt) + random.uniform(0, 2))
     raise RuntimeError("unreachable")
 
 
@@ -57,7 +57,7 @@ def new_client() -> genai.Client:
     """Build a client. Use gemini() (one shared client per process): discarding extra clients closes the shared
     connection pool under other threads."""
     s = settings()
-    opts = types.HttpOptions(timeout=TIMEOUT_MS)
+    opts = types.HttpOptions(timeout=TIMEOUT_MS, retry_options=types.HttpRetryOptions(attempts=1))
     if s.gemini_use_vertex:
         return genai.Client(vertexai=True, project=s.gcp_project, location=s.gemini_location, http_options=opts)
     return genai.Client(api_key=s.gemini_api_key, http_options=opts)

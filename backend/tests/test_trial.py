@@ -189,3 +189,17 @@ def test_misstated_case_without_motive_document_is_review(monkeypatch):
     t = trial.run("practice", "r", {"lead_type": "person", "lead_id": "p-1"},
                   {"responsible_name": "Omar", "scheme_kind": "books_misstated"})
     assert t["conclusion"] == "review" and "motive" in t["reason"]
+
+
+def test_a_company_record_permitting_the_pattern_keeps_the_case_in_review():
+    defense = [{"kind": "policy_allows", "explanation": "Under the policy (rec:policy/REV.html) this needs no receipt",
+                "plausibility": "high", "would_rule_out": "the limit", "defense_document_ids": []}]
+    docs = DOCS | {"rec:policy/REV.html"}
+    t = trial.decide([], defense, _judge("unsupported"), docs, set())
+    assert t["conclusion"] == "review" and t["defense"][0]["status"] == "supported"
+    # a real document showing the rule was breached in this case rules it out
+    t = trial.decide([], defense, _judge("contradicted", docs=("doc-a",)), docs, set())
+    assert t["conclusion"] == "suggested"
+    # citing only the record itself as the "contradiction" is not a breach
+    t = trial.decide([], defense, _judge("contradicted", docs=("rec:policy/REV.html",)), docs, set())
+    assert t["conclusion"] == "review"

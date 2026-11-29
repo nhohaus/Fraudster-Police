@@ -20,6 +20,7 @@ Reads only what the run holds (documents of requested entries, the free ledger).
 from __future__ import annotations
 
 import json
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -36,6 +37,8 @@ KINDS = Literal["routine_duty", "instructed_processor", "someone_else_acted", "a
                 "corrected_error", "withdrawn_resignation", "household_member_alone", "one_off_overclaim",
                 "genuine_return", "bill_and_hold", "real_capex", "documented_shrinkage", "normal_accrual", "other"]
 MAX_CANDIDATES = 40
+# Innocent explanations a company record can establish on its own (a policy that permits it, a declared interest).
+RECORD_KINDS = {"policy_allows", "declared_interest"}
 
 
 # ---------- model I/O schemas ----------
@@ -89,7 +92,9 @@ SYSTEM_PROSECUTION = """You are the prosecutor in a fictional company's internal
 case that the named person KNOWINGLY took part in a scheme to take money: what they did themselves (keyed,
 approved, changed bank details, created a record, onboarded a supplier, claimed more than a receipt), where the
 money went (their own or household account, or an account they set up or redirected away from the rightful payee),
-and what they did to hide it. State the act, the money and the intent separately.
+and what they did to hide it. State the act, the money and the intent separately. A reimbursement or salary
+paid into the person's own registered account is the normal flow: for such a case the money point must show a
+documented overclaim (more than the receipt, claimed twice, an expense that did not happen, a fictitious receipt).
 When the scheme is BOOKS MISSTATED (results made to look better, nobody pockets money: early or unshipped sales
 credited after period end, round trips, everyday costs booked as assets, stock not there, write-offs or accruals),
 state instead of the money the MOTIVE: the target, bonus, incentive or covenant the result served (incentive
@@ -131,6 +136,13 @@ explanations. Rule on each explanation with one status:
   documents the shrinkage; the accrual follows a documented estimate; another person documented instructing it;
   the target, bonus or covenant was met or missed regardless (the motive record shows nothing depended on it).
   For BOOKS MISSTATED nobody pockets money: the absence of a money tie supports nothing.
+  A company record (rec:... policy, disclosures register) that PERMITS what was done makes the explanation
+  supported - a record is evidence - unless a document shows the rule was actually breached in this case (the
+  stated limit exceeded, a required receipt missing, the interest not declared). Many claims just under an
+  approval limit are not a breach when the policy allows that claim type without a receipt.
+  A reimbursement or salary paid into the person's OWN registered account is the normal flow, not a money link:
+  only a documented overclaim (more than the receipt, the same receipt or expense twice, an expense a document
+  shows did not happen, a fictitious receipt) contradicts "they were simply reimbursed".
 - unsupported: speculation that no document shows - an unseen scammer or spoofed email, a missing extra receipt,
   a hidden legitimate contract, a system glitch or migration, credentials misused, an unknown policy. When the
   person's OWN documented act moves money to an account of theirs or their household (or a claim exceeds its
@@ -213,6 +225,9 @@ def _case_text(a: dict, facts: dict[str, dict], docs: set[str], recs: list[dict]
                                    "target_rules", "motive", "co_with")}
     kind = ("BOOKS MISSTATED (results made to look better; ledger signals: " + ", ".join(a.get("target_rules") or []) + ")"
             if misstated(a) else "MONEY TAKEN")
+    if a.get("own_payee_entries") and not misstated(a):
+        kind += (" - the entries pay the person their OWN reimbursement or salary into their registered account "
+                 f"({', '.join(a['own_payee_entries'][:5])}): that alone is the normal flow")
     return (f"Scheme under trial: {kind}\nAccusation under trial (JSON):\n" + json.dumps(claim, default=str)[:8000]
             + "\n\nEvidence: extracted facts per requested entry (JSON):\n" + json.dumps(facts, default=str)[:60_000]
             + "\n\nCompany records (free, citable by id; policies, declared interests, motive records):\n"
@@ -275,8 +290,15 @@ def decide(prosecution: list[dict], defense: list[dict], j: dict, docs: set[str]
         cited = _keep_docs(r.get("document_ids"), docs)
         status = r.get("status") or "missing"
         survives = status in ("missing", "supported") or (status == "contradicted" and not cited)
+        # A company record permitting the pattern is evidence: it stands unless a real (non-record) document is
+        # cited for a breach in this case.
+        recs = [d for d in [*e.get("defense_document_ids", []), *re.findall(r"rec:[\w./-]+", e.get("explanation", ""))]
+                if d.startswith("rec:") and d.rstrip(".,;)") in docs]
+        if e.get("kind") in RECORD_KINDS and recs and not (status == "contradicted" and any(not d.startswith("rec:") for d in cited)):
+            survives, status = True, "supported"
         out.append({"kind": e["kind"], "explanation": e["explanation"], "plausibility": e["plausibility"],
                     "would_rule_out": e["would_rule_out"], "status": status, "ruled_out": not survives,
+                    "defense_document_ids": e.get("defense_document_ids", []),
                     "ruling": r.get("ruling", "") if r else "the judge gave no ruling",
                     "document_ids": cited})
         if survives:
