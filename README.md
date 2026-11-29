@@ -100,22 +100,29 @@ is often a planted decoy. The backend now builds on that:
 ## Final runbook (Sunday 09:00–14:00)
 
 No feedback in the Final and wrong accusations count against us: the app is our own quality control.
+The Final's free data (Bnron Manufacturing, 1,077,766 ledger lines, 2,500 staff) is **already loaded** and the detection
+tables are built (`fraudster_final`); `check_format` says "All good". See `HANDOVER-FINAL.md` for the state on Sunday morning.
 
 | When | Step | Watch for |
 |---|---|---|
-| Before 09:00 | Nothing running; `main` deployed and smoke-tested on practice | — |
-| 09:00 | `DATASET=final mise run download && DATASET=final mise run load && DATASET=final mise run pipeline` | runtime (~20 s at 1M lines) |
-| 09:05 | `DATASET=final uv run --project backend python -m fraudster.check_format final` | every derived parameter OK; parse coverage ≥ 95 %; WARNs |
-| 09:10 | `DATASET=final FINAL_FREEZE_AT=13:00 mise run deploy` (the **only** deploy of the day: a deploy interrupts running investigations) | `/api/health` says `final` |
-| 09:20 | **Canary**: new run, Start investigation with *people to find* 40 and few leads (or `max_leads` 20) | hard links appear per entry (case pages show "Hard link …"; `SELECT link_type, count() FROM hard_links GROUP BY 1`). None → the Final's documents parse differently: stop and fix `hard_links.py` first |
-| 09:40 → 13:00 | Full investigations: new run each time, target 40, *only new people and leads* on | Review page: findings by fraud type (concentration warning), units per person found; job events for "failed" / "unit cap reached" / "stalled" |
-| Continuously | Review suggested cases: open the raw documents behind *acted* and *money tied to them*, check the For-and-against; a teammate signs off, a **different** teammate sends (enforced) | the gate: only "Passes the gate" cases without a typed override |
+| Done | Download, load, pipeline, format check for `final` | re-run only if the organisers re-release the files |
+| Done (or 09:00) | `DATASET=final FINAL_FREEZE_AT=13:00 mise run deploy` (then no more deploys while an investigation runs: a deploy interrupts it) | the header shows the Final company; practice stays reachable with `?dataset=practice` |
+| 09:05 | **Canary**: new run, Start investigation with *people to find* 20 and `max_leads` 20 (first real units) | hard links appear on case pages ("Hard link …"); `mise run hard-links -- --check` with `DATASET=final` says ok. None → the Final's documents parse differently: stop and fix `hard_links.py` first |
+| 09:20 → 13:00 | Full investigations: new run each time, *people to find* 20, *only new people and leads* on | Investigation page: found people, "Needs more documents", "Document requests waiting"; job events for "failed" / "unit cap reached" / "stalled" |
+| Continuously | Review suggested cases: open the documents behind *acted* and *money tied to them* (inline viewer), read For-and-against, ask the case chat; a teammate signs off, a **different** teammate sends (enforced) | only "Passes the gate" cases without a typed override; the draft cites the whole scheme's entries |
 | 13:00 | Freeze: start no new investigations | — |
-| 13:30 | Freeze sends; review the Accusation register (sync) | conflicts, alternatives, weakened evidence → **Withdraw** doubtful ones (Final only) |
+| 13:30 | Freeze sends; review the Accusation register (Sync) | conflicts, alternatives, weakened evidence → **Withdraw** doubtful ones (Final only) |
 | 13:50 | Done | — |
 
 Stop rule: two jobs in a row with no new suggestion, or the unit cap (`UNIT_BUDGET_FINAL`, default 1000; raising it needs a redeploy).
-Practice reference: 6 people found with ~250 units; lead position ~80 for the 6th; ~2–5 leads/min.
+Practice reference: 5 of 6 people found by a fresh run with 160 run units (22 real, the rest cached); a first run pays for all of them.
+
+What the practice organisers' results taught us (their own words per culprit, `GET /api/practice/team`):
+a manager had invoices entered twice and changed the supplier's bank details; HR created two payroll records nobody hired;
+two general ledger accountants wired money to a payee tied to them (self-approved, or approved under another name);
+a manager claimed more than his receipts, mostly just under the second-approval limit. In every case the clerk who
+processed it "is not to blame". About 35 practice test accusations of people with only a control breach, an override,
+a late declaration, a name match or money received were all wrong: keep the gate (documented act + money tied to them).
 
 ## Layout
 
