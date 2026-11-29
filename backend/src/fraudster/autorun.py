@@ -56,8 +56,8 @@ DDL = [
     """CREATE TABLE IF NOT EXISTS run_job_stops (run_id String, job_id String, at DateTime64(3))
     ENGINE = MergeTree ORDER BY (run_id, job_id)""",
 ]
-ALIVE_SECONDS = 300
-HEARTBEAT_SECONDS = 60  # a running job reports at least this often while a lead is in a long step  # a running job writes an event at least every few minutes; silence longer than this = gone
+ALIVE_SECONDS = 300  # silence longer than this = the job is gone
+HEARTBEAT_SECONDS = 60  # a running job reports at least this often while a lead is in a long step
 
 PER_LEAD = 2
 WORKERS = 10          # most leads worked on at once (early on, when many people are still missing)
