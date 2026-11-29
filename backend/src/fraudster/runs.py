@@ -166,3 +166,18 @@ def record(dataset: str, run_id: str, results: list) -> None:
     if rows:
         client(dataset).insert("run_requests", rows,
                                column_names=["run_id", "transaction_id", "at", "fresh", "status", "documents"])
+        _sweep_later(dataset, run_id)
+
+
+def _sweep_later(dataset: str, run_id: str) -> None:
+    """Whatever requested it (a lead, the chat, the drawer): queued document requests for these entries are done,
+    and their cases are re-assessed with them, in the background (see docrequests.sweep)."""
+    import threading
+
+    def work():
+        try:
+            from . import docrequests
+            docrequests.sweep(dataset, run_id)
+        except Exception as e:  # noqa: BLE001 - the queue is a bonus: never fail a request over it
+            print(f"[runs] document request sweep failed: {e}")
+    threading.Thread(target=work, daemon=True, name=f"docreq-sweep-{run_id}").start()

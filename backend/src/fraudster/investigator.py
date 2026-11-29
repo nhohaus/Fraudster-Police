@@ -13,6 +13,7 @@ The investigator sees only what a run may see: free ledger signals and the docum
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from datetime import UTC, datetime
@@ -332,7 +333,7 @@ def _lead_entries(dataset: str, lead_type: str, lead_id: str) -> set[str]:
 
 
 def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: str = "",
-           extra: set[str] | frozenset[str] = frozenset()) -> dict:
+           extra: set[str] | frozenset[str] = frozenset(), pattern: dict | None = None) -> dict:
     """Who is responsible for this lead, judged only on documents held in this run for this lead: its flagged
     entries plus `extra` (entries requested for it, e.g. its hypothesis picks or a settling entry)."""
     lead_entries = _lead_entries(dataset, lead_type, lead_id) | set(extra)
@@ -349,6 +350,11 @@ def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: s
     prompt = (f"Lead: {lead_type} {lead_name or lead_id} ({lead_id}).\nExtracted facts per entry (JSON):\n"
               + json.dumps(related, default=str)[:60_000]
               + "\n\nCompany records (free; cite by id):\n" + json.dumps(recs["documents"], default=str)
+              + (("\n\nPATTERN under assessment (JSON): the same person did the same kind of act on all these entries of "
+                  "different counterparties. Judge the whole pattern: an innocent explanation counts only if it holds for "
+                  "EVERY entry (a contract for one customer does not explain the others); compare with the role normal "
+                  "(peers with the same title) instead of assuming the act is routine.\n" + json.dumps(pattern, default=str))
+                 if pattern else "")
               + f"\nDocument ids you may cite: {sorted(docs)}")
     a = _ask(settings().gemini_model, SYSTEM_ASSESS, prompt, Assessment)
     a["document_ids"] = [d for d in a.get("document_ids", []) if d in docs][:20]
@@ -375,9 +381,27 @@ def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: s
                        "document_ids": [d for d in c.get("document_ids", []) if d in docs]})
     a["also_responsible"] = co
     a["target_rules"] = target_rules(dataset, set(related))
+    if pattern:
+        a["pattern"], a["role_normal"] = {k: v for k, v in pattern.items() if k != "role_normal"}, pattern.get("role_normal")
+    a["mentioned_entries"], a["named_people"] = _mentions(dataset, related, held_ids)
     _hard_link_check(dataset, a, related)
     a["summary"] = (f"{name or 'Nobody'} · {a.get('recommendation')} · confidence {a.get('confidence', 0):.0%}")
     return a
+
+
+ENTRY_ID = re.compile(r"\b[A-Z]{2,4}-\d{4}-\d{4,}\b")
+
+
+def _mentions(dataset: str, related: dict[str, dict], held: set[str]) -> tuple[list[str], list[str]]:
+    """Entries the documents themselves quote (a payee's first payment, a credited invoice's journal, a reissued
+    invoice) that exist in the ledger and are not held yet, and staff the documents name. Lets a follow-up request
+    what the documents point at, never an id the model made up."""
+    text = json.dumps(related, default=str)
+    ids = sorted({m for m in ENTRY_ID.findall(text)} - held - set(related))[:50]
+    found = [r["entry_number"] for r in query_dicts(dataset, "SELECT entry_number FROM entries WHERE entry_number IN {t:Array(String)}",
+                                                     {"t": ids})] if ids else []
+    pids = sorted({m for m in re.findall(r"\bp-\d+\b", text)})[:30]
+    return sorted(found), pids
 
 
 # Ledger rules that point at books made to look better (our own rule catalog, the same for every dataset):

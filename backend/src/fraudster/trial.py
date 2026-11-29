@@ -136,6 +136,10 @@ explanations. Rule on each explanation with one status:
   documents the shrinkage; the accrual follows a documented estimate; another person documented instructing it;
   the target, bonus or covenant was met or missed regardless (the motive record shows nothing depended on it).
   For BOOKS MISSTATED nobody pockets money: the absence of a money tie supports nothing.
+  For a PATTERN (the same act by the person on many entries of different counterparties) an explanation is
+  supported only if it holds for EVERY entry; if documents show entries it does not cover (no contract for that
+  customer, a contract expired before the date), rule it contradicted and cite them. "Routine for the role" is
+  tested against role_normal (peers with the same title), not assumed.
   A company record (rec:... policy, disclosures register) that PERMITS what was done makes the explanation
   supported - a record is evidence - unless a document shows the rule was actually breached in this case (the
   stated limit exceeded, a required receipt missing, the interest not declared). Many claims just under an
@@ -222,7 +226,7 @@ def misstated(a: dict) -> bool:
 def _case_text(a: dict, facts: dict[str, dict], docs: set[str], recs: list[dict]) -> str:
     claim = {k: a.get(k) for k in ("responsible_name", "responsible_person_id", "title", "headline", "reasoning",
                                    "transaction_ids", "entry_actors", "hard_links", "money_link_from_document",
-                                   "target_rules", "motive", "co_with")}
+                                   "target_rules", "motive", "co_with", "pattern", "role_normal")}
     kind = ("BOOKS MISSTATED (results made to look better; ledger signals: " + ", ".join(a.get("target_rules") or []) + ")"
             if misstated(a) else "MONEY TAKEN")
     if a.get("own_payee_entries") and not misstated(a):

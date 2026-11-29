@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from . import accusations, autorun, casefile, evidence, hard_links, investigator, review
+from . import accusations, autorun, casefile, docrequests, evidence, hard_links, investigator, review
 from .config import settings
 from .download import ensure_records
 from .pbc_client import valid_tx
@@ -159,6 +159,25 @@ def investigation(run_id: str, dataset: str | None = None):
             "pending": sum(1 for v in accused.values() if v is None),
             "people_to_find": 20 if d == "final" else 6}
     return {"job": autorun.status(d, run_id), "cases": autorun.cases(d, run_id), "team": team}
+
+
+# ---------- extra supporting documents a case wants (see docrequests.py) ----------
+@router.get("/runs/{run_id}/doc-requests")
+def doc_requests(run_id: str, dataset: str | None = None):
+    """Every document request of the run (waiting first): {"waiting": n, "requests": [...]}."""
+    return docrequests.listing(_ds(dataset), run_id)
+
+
+class DecideBody(BaseModel):
+    request_ids: list[str] = Field(..., min_length=1, max_length=50)
+    approve: bool
+
+
+@router.post("/runs/{run_id}/doc-requests/decide")
+def doc_requests_decide(run_id: str, body: DecideBody, dataset: str | None = None):
+    """Approve (request through the normal path, logged to the run; the case is then re-assessed and re-tried in
+    the background) or reject waiting requests."""
+    return docrequests.decide(_ds(dataset), run_id, body.request_ids, body.approve)
 
 
 @router.post("/runs/{run_id}/investigation/stop")

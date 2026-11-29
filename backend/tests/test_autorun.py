@@ -23,7 +23,7 @@ def test_same_person_equal_confidence_merges_without_crash(monkeypatch):
     monkeypatch.setattr(autorun, "query_dicts", lambda d, sql, params=None: [] if "run_leads" in sql else [
         {"entry_number": t, "preparer_id": "p-1", "approver_id": ""} for t in (params or {}).get("t", [])])
     counts = autorun._conclude("practice", "r", "j", [_lead("Ann", "p-1", 0.9), _lead("Ann", "p-1", 0.9)])
-    assert counts == {"suggested": 1, "review": 0, "dismissed": 0}
+    assert counts == {"suggested": 1, "review": 0, "unfinished": 0, "dismissed": 0}
     assert len(inserted) == 1
     assert set(inserted[0][12]) == {"T-Ann-0.9"}  # evidence pooled, one case
 
@@ -258,7 +258,7 @@ def test_co_person_inherits_no_benefit_confidence_or_recommendation():
     a["also_responsible"] = [{"name": "Ben", "person_id": "p-2", "act": "changed the bank details", "document_ids": ["doc-b"]}]
     a["links"] = [{"link_type": "BANK_DETAILS_CHANGED_BY", "strength": "hard", "person_hint": "Ben (p-2)", "document_ids": ["doc-b"]}]
     ben = autorun.persons(a)[1]
-    assert ben["benefit"]["met"] is False and ben["confidence"] == 0 and ben["recommendation"] == "request_more"
+    assert ben["benefit"]["met"] is False and ben["confidence"] == 0 and ben["recommendation"] == "review"
     assert autorun._verdict(ben)[0] == "review"
 
 
@@ -354,3 +354,73 @@ def test_heartbeat_reports_long_steps(monkeypatch):
         job.heartbeat(every=60)
     assert events and "Still working: Lead: assessing" in events[0]
     assert job._steps == {}
+
+
+def test_lead_that_still_wants_documents_is_unfinished_not_dismissed():
+    a = _lead("", "", 0.9, rec="request_more")["assessment"]
+    a["responsible_name"], a["next_entries"] = "", ["GJ-9"]
+    verdict, reason = autorun._verdict(a)
+    assert verdict == "unfinished" and "needs more documents (GJ-9)" in reason
+
+
+def test_documents_reveal_new_actors_as_free_leads():
+    r = {"lead_name": "Arbview Leasing", "assessment": {"responsible_name": "", "links": [
+        {"link_type": "SELF_APPROVAL_RECORDED", "person_hint": "Cy H. Hal (p-326)", "transaction_id": "GJ-1"},
+        {"link_type": "APPROVAL_SET_BY_OTHER", "person_hint": "Cy H. Hal (p-326)", "transaction_id": "GJ-2"},
+        {"link_type": "STAFF_WARNING", "person_hint": "", "transaction_id": "GJ-1"},
+        {"link_type": "ACCOUNT_KEYED_BY", "person_hint": "Known P. Erson (p-1)", "transaction_id": "GJ-1"},
+        {"link_type": "HOLDER_IS_HOUSEHOLD", "person_hint": "Pay E. Ee (p-7)", "transaction_id": "GJ-1"}]}}
+    new = autorun.discovered_actors(r, known={("person", "p-1")}, skip_people=set())
+    assert [(x["lead_id"], x["entries"], x["reuse_held"]) for x in new] == [("p-326", ["GJ-1", "GJ-2"], True)]
+    assert new[0]["branches"] == ["Document actor"] and new[0]["discovered_by"] == "Arbview Leasing"
+    assert autorun.discovered_actors(r, known=set(), skip_people={"p-326", "p-1"}) == []
+
+
+def test_followups_take_unfinished_leads_best_first_with_the_named_entries():
+    def res(name, conf, rec, nxt, spent=2):
+        r = _lead(name, "", conf, rec=rec)
+        r.update(lead_id=name, entries=["E1", "E2", "E3"], spent=spent)
+        r["assessment"].update(responsible_name="", next_entries=nxt)
+        return r
+    out = autorun.followups([res("A", 0.3, "request_more", []), res("B", 0.9, "request_more", ["X9"]),
+                             res("C", 0.9, "drop", [])], done=set())
+    assert [x["lead_id"] for x in out] == ["B", "A"]
+    assert out[0]["entries"] == ["E1", "E2", "X9", "E3"] and out[0]["prior_spent"] == 2 and out[0]["followup"]
+    assert autorun.followups([res("B", 0.9, "request_more", [])], done={("counterparty", "B")}) == []
+
+
+def test_allowed_next_includes_entries_the_documents_quote_and_staff_they_name(monkeypatch):
+    monkeypatch.setattr(autorun.investigator, "_lead_entries", lambda d, t, i: {"P-" + i} if t == "person" else {"L1"})
+    a = {"responsible_person_id": "", "mentioned_entries": ["GJ-2025-0002066"], "named_people": ["p-5"]}
+    allowed = autorun._allowed_next("practice", {"lead_type": "person", "lead_id": "p-9"}, a, ["E1"])
+    assert allowed == {"E1", "P-p-9", "GJ-2025-0002066", "P-p-5"}  # the lead's own, quoted, named staff's
+
+
+def test_same_act_across_counterparties_becomes_a_pattern_lead(monkeypatch):
+    def res(cp, txs, who="Laura E. Win (p-167)"):
+        return {"lead_name": cp, "lead_type": "counterparty", "lead_id": cp,
+                "assessment": {"recommendation": "drop", "links": [
+                    {"link_type": "HOLD_RELEASED_BY", "person_hint": who, "transaction_id": t} for t in txs]}}
+    results = [res("Corvard", ["GJ-1"]), res("Selburn", ["GJ-2"]), res("Pellway", ["GJ-3", "GJ-4"]),
+               res("Other", ["GJ-9"], who="Dev K. Mer (p-278)")]
+    monkeypatch.setattr(autorun, "query_dicts", lambda d, sql, params=None: [
+        {"entry_number": t, "cp": {"GJ-1": "Corvard", "GJ-2": "Selburn"}.get(t, "Pellway")} for t in params["t"]])
+    pats = autorun.pattern_actors("practice", results, raised=set())
+    assert [(p["lead_id"], p["entries"]) for p in pats] == [("p-167", ["GJ-1", "GJ-2", "GJ-3", "GJ-4"])]
+    assert pats[0]["pattern"]["counterparties"] == ["Corvard", "Pellway", "Selburn"] and pats[0]["reuse_held"]
+    assert autorun.pattern_actors("practice", results, raised={("p-167", "HOLD_RELEASED_BY")}) == []
+    # one counterparty only: not a cross-case pattern
+    monkeypatch.setattr(autorun, "query_dicts", lambda d, sql, params=None: [{"entry_number": t, "cp": "Pellway"} for t in params["t"]])
+    assert autorun.pattern_actors("practice", results, raised=set()) == []
+
+
+def test_role_normal_compares_with_peers_of_the_same_title(monkeypatch):
+    def q(d, sql, params=None):
+        if "SELECT title" in sql:
+            return [{"title": "AR specialist"}]
+        if "FROM people WHERE title" in sql:
+            return [{"person_id": "p-278", "name": "Dev"}, {"person_id": "p-300", "name": "Ann"}]
+        return [{"pid": "p-278", "n": 1}]
+    monkeypatch.setattr(autorun, "query_dicts", q)
+    r = autorun.role_normal("practice", "p-167", "HOLD_RELEASED_BY", 6)
+    assert r["peers"] == {"Dev": 1, "Ann": 0} and r["peer_average"] == 0.5 and r["ratio_to_peers"] == 12.0

@@ -70,7 +70,59 @@ def one(c: dict) -> dict:
             "source": c["source"], "verdict_before": verdict, "verdict_reason": why, "trial": t, "wall": round(time.time() - t0, 1)}
 
 
+def discovery_and_unfinished(run_id: str = "fresh-full-run-all-6-empty-sta-015699") -> None:
+    """Free checks on one live run's saved leads: who the documents reveal acting (mid-run discovery), and that
+    leads which still wanted documents sort as 'unfinished', not 'dismissed'."""
+    truth = {r["name"]: r["correct"] for r in query_dicts(
+        D, "SELECT name, argMax(correct, at) AS correct FROM run_accusations GROUP BY name")}
+    rows = query_dicts(D, "SELECT lead_type, lead_id, lead_name, result FROM run_leads FINAL WHERE run_id = {r:String}",
+                       {"r": run_id})
+    if not rows:
+        return
+    print(f"\nDiscovery / unfinished on {run_id} ({len(rows)} leads)")
+    revealed: dict[str, list[str]] = {}
+    unfinished, with_links = [], []
+    for r in rows:
+        res = json.loads(r["result"])
+        a = res["assessment"]
+        facts = trial.gather(D, run_id, res, a)
+        a["links"] = [x for f in facts.values() for x in f.get("hard_links", [])][:80]
+        autorun._annotate(D, [{"assessment": a}])
+        for x in autorun.discovered_actors({**res, "assessment": a}, known=set(), skip_people=set()):
+            revealed.setdefault(x["lead_name"], []).append(r["lead_name"])
+        if a.get("recommendation") == "request_more":
+            unfinished.append((r["lead_name"], a.get("responsible_name") or "-", autorun._verdict(a)[0]))
+        with_links.append({**res, "assessment": a})
+    for name, via in sorted(revealed.items()):
+        mark = {1: "culprit", 0: "wrong"}.get(truth.get(name), "")
+        print(f"  revealed acting: {name:24} {mark:8} via {', '.join(sorted(set(via)))[:120]}")
+    for pat in autorun.pattern_actors(D, with_links, raised=set()):
+        p = pat["pattern"]
+        line = (f"  pattern: {pat['lead_name']} {p['act']} on {len(p['entries'])} entries of {len(p['counterparties'])} "
+                f"counterparties ({', '.join(p['counterparties'])[:90]})")
+        if "--no-pattern-assess" in sys.argv:
+            print(line)
+            continue
+        ctx = autorun._pattern_context(D, pat)
+        a = investigator.assess(D, run_id, "person", pat["lead_id"], pat["lead_name"], set(pat["entries"]), pattern=ctx)
+        autorun._annotate(D, [{"assessment": a}])
+        t = trial.run(D, run_id, pat, a) if autorun._verdict(a, require_trial=False)[0] == "suggested" else None
+        verdict, why = autorun._verdict({**a, "trial": t} if t else a)
+        rn = ctx.get("role_normal") or {}
+        print(line + f"\n           role normal: {rn.get('count')} vs peers {rn.get('peers')} -> "
+              f"{a.get('responsible_name') or '-'} / {a.get('scheme_kind')} / {verdict}"
+              f"{' (trial ' + t['conclusion'] + ')' if t else ''}: {why[:160]}"
+              f"\n           expected for a pattern: review or suggested, not dismissed -> "
+              f"{'OK' if verdict != 'dismissed' else 'BAD'}")
+    bad = [u for u in unfinished if u[2] != "unfinished"]
+    print(f"  leads that still wanted documents: {len(unfinished)}; sorted 'unfinished': {len(unfinished) - len(bad)}"
+          + (f"; NOT unfinished: {bad}" if bad else ""))
+
+
 def main() -> None:
+    if "--discovery-only" in sys.argv:
+        discovery_and_unfinished()
+        return
     cs = cases()
     print(f"{len(cs)} saved assessments to replay")
     with ThreadPoolExecutor(6) as pool:
@@ -84,6 +136,7 @@ def main() -> None:
         print(f"{r['person']:22} {'culprit' if r['correct'] else 'wrong':6} {r['verdict_before']:10} {t['conclusion']:10} "
               f"{final:10} {t['seconds']:5}  {'OK ' if ok else 'BAD'} {r['lead']}: {(t['reason'] or r['verdict_reason'])[:140]}"
               + (f" [settle {t['settling_entry']['transaction_id']}]" if t.get("settling_entry") else ""))
+    discovery_and_unfinished()
     if "--out" in sys.argv:
         with open(sys.argv[sys.argv.index("--out") + 1], "w") as f:
             json.dump(results, f, indent=1, default=str)

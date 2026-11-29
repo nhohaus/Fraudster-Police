@@ -271,3 +271,9 @@ def test_format_report_counts_empty_but_recognised_documents_as_parsed(monkeypat
     r = hl.format_report("practice", ["GJ-1"])
     assert r["types"]["vendor_change_history"] == {"documents": 3, "parsed": 3}
     assert not any("vendor_change_history" in p for p in r["problems"])
+
+
+def test_hold_released_by_the_changer():
+    ch = ("Record,Change history about a ledger entry\r\nChanged at,Changed by,Record,Record type,Field,Old value,New value\r\n"
+          "2026-01-12 15:06,Laura E. Winwood (p-00167),GJ-2026-0042875,sales,release_hold,awaiting shipment,released\r\n")
+    assert ("HOLD_RELEASED_BY", "Laura E. Winwood (p-00167)") in _kinds("GJ-2026-0042875", [("d", "entry_change_history-1.csv", ch)])

@@ -21,6 +21,7 @@ never by ledger signals alone. This module looks for exactly those ties in the d
   soft  TARGET_MISSED_ANYWAY           incentive statement: target missed even with those sales (no motive from it)
   soft  INSTRUCTION_BY                 the author of a request in the correspondence (date an invoice this month,
                                        amounts as submitted, bank details changed, invoice reissued)
+  soft  HOLD_RELEASED_BY               change history: a hold (e.g. billing awaiting shipment) released by this person
   soft  CLAIM_SUBMITTED_BY             the claimant of an expense claim (an act of their own, unlike a payslip)
   soft  SELF_APPROVAL_RECORDED         change history: the person recorded an approval under their own id
   soft  everything else: staff warnings in correspondence, identical timesheets, payee without name,
@@ -49,7 +50,7 @@ from pathlib import Path
 from .config import settings
 from .db import client, query_dicts
 
-VERSION = 4  # bump when the parsers change: stored links of older versions are recomputed
+VERSION = 5  # bump when the parsers change: stored links of older versions are recomputed
 
 DDL = """CREATE TABLE IF NOT EXISTS hard_links (
     transaction_id String, link_type LowCardinality(String), strength LowCardinality(String),
@@ -325,6 +326,9 @@ def links(tx: str, docs: list[tuple[str, str, dict]], staff: dict[str, str],
                 elif changer:
                     add("SELF_APPROVAL_RECORDED", "soft", by_whom,
                         f"{ch.get('Record')}: {by_whom} recorded the approval themselves on {ch.get('Changed at')}", [did])
+            if re.search(r"hold", field, re.IGNORECASE) and re.search(r"releas", new, re.IGNORECASE):
+                add("HOLD_RELEASED_BY", "soft", by_whom,
+                    f"{ch.get('Record')} {field}: {old} -> {new} by {by_whom} on {ch.get('Changed at')}", [did])
             if "overridden" in field + " " + new:
                 add("CONTROL_OVERRIDDEN_BY", "soft", by_whom,
                     f"{field} overridden by {by_whom} (often the processor: check who instructed)", [did])
