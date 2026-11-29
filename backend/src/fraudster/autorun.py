@@ -61,11 +61,12 @@ HEARTBEAT_SECONDS = 60  # a running job reports at least this often while a lead
 
 PER_LEAD = 2
 WORKERS = 10          # most leads worked on at once (early on, when many people are still missing)
-MIN_WORKERS = 2       # at the end: few leads in flight, so little work starts after the target is reached
+MIN_WORKERS = 6       # at the end: the shared throttled client keeps requests under the rate limit anyway
+NOBODY_CONFIDENCE = 0.85  # an unfinished lead with nobody named this sure in its last two assessments stops
 
 
 def workers_for(missing: int) -> int:
-    """Parallelism follows how many people are still missing: ~2 leads per missing person, 2..10.
+    """Parallelism follows how many people are still missing: ~2 leads per missing person, 6..10.
     Document requests stay under the organisers' rate limit through the one shared, throttled client."""
     return max(MIN_WORKERS, min(WORKERS, 2 * max(0, missing)))
 MIN_CONFIDENCE = 0.6
@@ -411,9 +412,10 @@ def role_normal(dataset: str, pid: str, act: str, count: int) -> dict:
 
 
 def followups(results: list[dict], done: set[tuple[str, str]], verdict=None) -> list[dict]:
-    """Unfinished leads (the AI still wanted documents when the lead's units ran out), most promising first, as
-    follow-up leads: re-assess with what is held, then up to PER_LEAD more of the entries the AI named (or the
-    lead's remaining picks)."""
+    """Unfinished leads (the AI still wanted documents when the lead's units ran out) as follow-up leads:
+    re-assess with what is held, then up to PER_LEAD more of the entries the AI named (or the lead's remaining
+    picks). Tier "a" (deepen first): a named person whose act is documented; tier "d" (after every planned lead):
+    nobody named, or no documented act. Best first within a tier."""
     verdict = verdict or _verdict
     out = []
     for r in results:
@@ -423,11 +425,54 @@ def followups(results: list[dict], done: set[tuple[str, str]], verdict=None) -> 
         if verdict(r["assessment"])[0] != "unfinished":
             continue
         spent = int(r.get("spent") or 0)
-        out.append({**{k: v for k, v in r.items() if k not in ("assessment", "spent")}, "followup": True,
+        a = r["assessment"]
+        tier = "a" if a.get("responsible_person_id") and _acted(a)[0] else "d"
+        out.append({**{k: v for k, v in r.items() if k not in ("assessment", "spent")}, "followup": True, "tier": tier,
                     "prior_spent": spent, "confidence": float(r["assessment"].get("confidence") or 0),
                     "entries": list(dict.fromkeys([*r.get("entries", [])[:spent], *(r["assessment"].get("next_entries") or []),
                                                    *r.get("entries", [])[spent:]]))})
-    return sorted(out, key=lambda x: -x["confidence"])
+    return sorted(out, key=lambda x: (x["tier"], -x["confidence"]))
+
+
+def next_lead(planned: list[dict], actors: list[dict], results: list[dict], followed: set[tuple[str, str]],
+              verdict=None) -> dict | None:
+    """One priority queue, re-ranked after every lead ("deepen before widen"): (a) unfinished leads with a named
+    person whose act is documented, (b) new document / pattern actor leads (free), (c) the planned leads in their
+    interleaved order, (d) the other unfinished leads. Live candidates (suggested / review) get their settling and
+    extra documents inside their own lead, straight after the assessment (see _try and _extras)."""
+    ups = followups(results, followed, verdict)
+    if ups and ups[0]["tier"] == "a":
+        return ups[0]
+    if actors:
+        return actors.pop(0)
+    if planned:
+        return planned.pop(0)
+    return ups[0] if ups else None
+
+
+def _named(a: dict) -> str:
+    return a.get("responsible_person_id") or a.get("responsible_name") or ""
+
+
+def _seen(a: dict) -> dict:
+    """One assessment, as the lead's history keeps it."""
+    return {"person": _named(a), "confidence": float(a.get("confidence") or 0), "recommendation": a.get("recommendation")}
+
+
+def _says_nobody(h: dict) -> bool:
+    return not h.get("person") and float(h.get("confidence") or 0) >= NOBODY_CONFIDENCE
+
+
+def _stop_if_nobody(a: dict, history: list[dict]) -> bool:
+    """An unfinished lead whose last two assessments named nobody at >= NOBODY_CONFIDENCE stops (dismissed with
+    that reason) instead of asking for more documents."""
+    if (a.get("recommendation") == "request_more" and not _named(a) and len(history) >= 2
+            and all(_says_nobody(h) for h in history[-2:])):
+        sure = ", ".join(f"{float(h.get('confidence') or 0):.0%}" for h in history[-2:])
+        a["stopped_nobody"] = (f"stopped: the last two assessments found nobody responsible ({sure}); "
+                               "not asking for more documents")
+        return True
+    return False
 
 
 def _request(job: Job, client_: PbcClient, tx: str) -> bool:
@@ -477,13 +522,18 @@ def _read(job: Job, name: str, tx: str) -> None:
 def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
     name = lead["lead_name"]
     spent, entries, assessment = 0, list(lead["entries"]), None
+    history = list(lead.get("history") or [])  # earlier assessments of this lead (a follow-up continues them)
     if lead.get("followup"):  # a second look at an unfinished lead: first re-assess with what is held now
         with _step(job, f"{name}: re-assessing with the documents held now"):
             assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name, set(entries))
+        history.append(_seen(assessment))
         job.event(f"{name}: follow-up -> {assessment.get('summary', '')}")
         if assessment.get("recommendation") == "request_more":
             entries = _next_entries(job.dataset, lead, assessment, entries)
     rounds = PER_LEAD if not lead.get("followup") or (assessment or {}).get("recommendation") == "request_more" else 0
+    if assessment is not None and _stop_if_nobody(assessment, history):
+        rounds = 0
+        job.event(f"{name}: {assessment['stopped_nobody']}")
     for _ in range(rounds):
         tx = next((e for e in entries if e not in runs.requested(job.dataset, job.run_id)), None)
         if tx is None or job.stop_requested():
@@ -497,21 +547,28 @@ def _work_lead(job: Job, client_: PbcClient, lead: dict) -> dict:
         with _step(job, f"{name}: assessing"):
             assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name, set(entries),
                                              pattern=_pattern_context(job.dataset, lead))
+        history.append(_seen(assessment))
         job.event(f"{name}: {tx} -> {assessment.get('summary', '')}")
         if assessment.get("recommendation") != "request_more":
+            break
+        if _stop_if_nobody(assessment, history):
+            job.event(f"{name}: {assessment['stopped_nobody']}")
             break
         entries = _next_entries(job.dataset, lead, assessment, entries)
     if assessment is None:  # nothing requested (budget/stop) but maybe documents already held
         with _step(job, f"{name}: assessing"):
             assessment = investigator.assess(job.dataset, job.run_id, lead["lead_type"], lead["lead_id"], name, set(entries),
                                              pattern=_pattern_context(job.dataset, lead))
+        history.append(_seen(assessment))
+    if not assessment.get("stopped_nobody") and _stop_if_nobody(assessment, history):
+        job.event(f"{name}: {assessment['stopped_nobody']}")
     assessment, spent = _try(job, client_, lead, assessment, spent)
     try:
         assessment, spent = _extras(job, client_, lead, assessment, spent)
     except Exception as e:  # noqa: BLE001 - extras are a bonus: never lose the lead over them
         job.event(f"{name}: extra documents skipped ({str(e)[:120]})")
     spent += int(lead.get("prior_spent") or 0)  # a follow-up continues the earlier result of the same lead
-    result = {**lead, "assessment": assessment, "spent": spent}
+    result = {**lead, "assessment": assessment, "spent": spent, "history": history}
     client(job.dataset).insert("run_leads", [[job.run_id, job.job_id, lead["lead_type"], lead["lead_id"], name, spent,
                                               json.dumps(result, default=str), _now()]],
                                column_names=["run_id", "job_id", "lead_type", "lead_id", "lead_name", "spent", "result", "at"])
@@ -556,6 +613,8 @@ def _extras(job: Job, client_: PbcClient, lead: dict, a: dict, spent: int) -> tu
     a live candidate (suggested / review) while the run is under the reserve, everything else to the queue. If
     anything new arrived, re-assess (and re-try) the lead once."""
     name = lead["lead_name"]
+    if a.get("stopped_nobody"):  # nobody to look for: no extras, nothing for a person to decide
+        return a, spent
     _annotate(job.dataset, [{"assessment": a}])
     verdict = _verdict(a, require_trial=False)[0]
     held = runs.requested(job.dataset, job.run_id)
@@ -948,6 +1007,8 @@ def _verdict(a: dict, require_trial: bool | None = None) -> tuple[str, str]:
     if link and "benefit" not in met:
         met.append("benefit")  # the document link counts as the money link even if the AI judged it unproven
         a["money_link_from_document"] = f"{link['link_type']}: {link.get('detail', '')}"
+    if a.get("stopped_nobody") and a.get("recommendation") == "request_more":
+        return "dismissed", a["stopped_nobody"]
     if a.get("recommendation") == "request_more":
         # the lead ran out of units (or of allowed entries) while the AI still wanted documents: not settled
         wanted = ", ".join((a.get("next_entries") or [])[:3])
@@ -1084,21 +1145,25 @@ def _run(job: Job) -> None:
         threading.Thread(target=job.heartbeat, daemon=True, name=f"autorun-heartbeat-{job.job_id}").start()
         results, found, active = [], set(), {}
         known = {(x["lead_type"], x["lead_id"]) for x in queue}  # planned, started or discovered
+        actors: list[dict] = []  # document / pattern actor leads found on the way (free)
         followed: set[tuple[str, str]] = set()
+        failed: set[tuple[str, str, bool]] = set()  # a lead that failed once is tried once more, then given up
         raised: set[tuple[str, str]] = set()  # (person_id, act) patterns already turned into leads
         reworked: dict[tuple[str, str], float] = {}
         with ThreadPoolExecutor(WORKERS) as pool:
-            while queue or active or (len(found) < target and not job.stop_requested() and not job.cap_reached
-                                       and (more := followups(results, followed))):
-                if not queue and not active:  # main queue drained, target not reached: finish unfinished leads
-                    followed |= {(x["lead_type"], x["lead_id"]) for x in more}
-                    queue = more
-                    job.event(f"Following up {len(more)} unfinished leads (they still wanted documents)")
-                # Start new leads only while we still need people (and have units, if a budget was set).
-                # Parallelism shrinks as the last people are found.
-                while (queue and len(active) < workers_for(target - len(found)) and len(found) < target
+            while True:
+                # Start new leads only while we still need people (and have units, if a budget was set), best
+                # first: the queue is re-ranked after every lead (next_lead). Parallelism shrinks as people are found.
+                while (len(active) < workers_for(target - len(found)) and len(found) < target
                        and job.budget_left > 0 and not job.cap_reached and not job.stop_requested()):
-                    lead = queue.pop(0)
+                    lead = next_lead(queue, actors, results, followed)
+                    if lead is None:
+                        break
+                    if lead.get("followup"):
+                        followed.add((lead["lead_type"], lead["lead_id"]))
+                        job.event(f"{lead['lead_name']}: following up ("
+                                  + ("a named person's act is documented: deepening first" if lead["tier"] == "a"
+                                     else "still wanted documents") + ")")
                     active[pool.submit(_work_lead, job, shared, lead)] = lead
                 if not active:
                     break
@@ -1112,16 +1177,16 @@ def _run(job: Job) -> None:
                         results = [x for x in results if (x["lead_type"], x["lead_id"]) != (r["lead_type"], r["lead_id"])]
                         results.append(r)
                         new = discovered_actors(r, known, skipped)
-                        if new:  # people the new documents show acting: free leads, straight to the front
+                        if new:  # people the new documents show acting: free leads, before the planned ones
                             known |= {(x["lead_type"], x["lead_id"]) for x in new}
-                            queue[:0] = new
+                            actors.extend(new)
                             job.progress["leads_total"] = job.progress.get("leads_total", 0) + len(new)
                             job.event(f"{r['lead_name']}: documents show {', '.join(x['lead_name'] for x in new)} acting: "
                                       "looking at them next (entries already held)")
                         for pat in pattern_actors(job.dataset, results, raised):
                             raised.add((pat["lead_id"], pat["pattern"]["act"]))
                             known.add(("person", pat["lead_id"]))
-                            queue.insert(0, pat)
+                            actors.append(pat)
                             job.progress["leads_total"] = job.progress.get("leads_total", 0) + 1
                             job.event(f"Pattern: {pat['lead_name']} {pat['pattern']['act']} on {len(pat['entries'])} entries "
                                       f"of {len(pat['pattern']['counterparties'])} counterparties: assessing the whole pattern")
@@ -1133,7 +1198,18 @@ def _run(job: Job) -> None:
                                 job.progress["found"] = len(found)
                                 job.event(f"Found {len(found)} of {target}: {p.get('responsible_name')}")
                     except Exception as e:  # noqa: BLE001 - one bad lead must not stop the investigation
-                        job.event(f"{lead['lead_name']}: failed ({e})")
+                        key = (lead["lead_type"], lead["lead_id"], bool(lead.get("followup")))
+                        if key in failed:
+                            job.event(f"{lead['lead_name']}: failed again ({str(e)[:200]}); giving up on this lead")
+                        else:  # e.g. Gemini 504 after all retries: back in its place in the queue, once
+                            failed.add(key)
+                            if lead.get("followup"):
+                                followed.discard(key[:2])  # its earlier result is still there: it comes back
+                            elif lead.get("discovered_by") or lead.get("pattern"):
+                                actors.insert(0, lead)
+                            else:
+                                queue.insert(0, lead)
+                            job.event(f"{lead['lead_name']}: failed ({str(e)[:200]}); trying it once more")
                     job.bump(leads_done=1)
                     try:  # queued entries requested anyway: re-assess their leads; merge results re-assessed outside
                         docrequests.sweep(job.dataset, job.run_id)

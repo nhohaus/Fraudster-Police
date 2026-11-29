@@ -112,8 +112,8 @@ def test_money_received_without_acting_goes_to_review():
 def test_parallelism_shrinks_as_people_are_found():
     assert autorun.workers_for(20) == 10
     assert autorun.workers_for(3) == 6
-    assert autorun.workers_for(1) == 2
-    assert autorun.workers_for(0) == 2
+    assert autorun.workers_for(1) == 6  # never fewer than MIN_WORKERS: the shared client throttles requests
+    assert autorun.workers_for(0) == 6
 
 
 def test_payee_who_did_not_act_is_dismissed_and_points_to_the_actor():
@@ -434,3 +434,102 @@ def test_a_pattern_the_ai_would_drop_goes_to_review_not_away():
     assert verdict == "review" and "4 entries of 4 counterparties" in reason and "Dev 0" in reason
     del a["pattern"]
     assert autorun._verdict(a)[0] == "dismissed"
+
+
+def _unfinished(lid, conf, pid="", acted=False):
+    r = _lead("", pid, conf, rec="request_more")
+    r.update(lead_id=lid, lead_name=lid, entries=["E1", "E2", "E3"], spent=2)
+    r["assessment"].update(responsible_name=pid and f"N {pid}", responsible_person_id=pid, next_entries=[],
+                           entry_actors=[], knowledge={"met": False})
+    if acted:
+        r["assessment"]["links"] = [{"link_type": "BANK_DETAILS_CHANGED_BY", "strength": "hard",
+                                     "person_hint": f"N {pid} ({pid})", "detail": "changed", "document_ids": ["d1"]}]
+    return r
+
+
+def test_priority_queue_deepens_documented_acts_first_then_actors_then_planned_then_the_rest():
+    results = [_unfinished("Sales", 0.95), _unfinished("Named", 0.4, "p-7", acted=True), _unfinished("Weak", 0.9, "p-8")]
+    planned, actors, followed = [{"lead_type": "counterparty", "lead_id": "P1", "lead_name": "P1"}], \
+        [{"lead_type": "person", "lead_id": "p-3", "lead_name": "Actor", "discovered_by": "X"}], set()
+    order = []
+    while (x := autorun.next_lead(planned, actors, results, followed)) is not None:
+        order.append((x.get("tier") or "", x["lead_id"]))
+        if x.get("followup"):
+            followed.add((x["lead_type"], x["lead_id"]))
+    # the named person's documented act first, then the free actor, the planned lead, the rest best first
+    assert order == [("a", "Named"), ("", "p-3"), ("", "P1"), ("d", "Sales"), ("d", "Weak")]
+
+
+def test_a_new_documented_act_jumps_ahead_of_the_planned_leads():
+    planned = [{"lead_type": "counterparty", "lead_id": f"P{i}", "lead_name": f"P{i}"} for i in range(3)]
+    results = [_unfinished("Sales", 0.95)]
+    assert autorun.next_lead(planned, [], results, set())["lead_id"] == "P0"
+    results.append(_unfinished("Named", 0.5, "p-7", acted=True))  # re-ranked after the next lead
+    assert autorun.next_lead(planned, [], results, set())["lead_id"] == "Named"
+
+
+def test_unfinished_lead_that_twice_names_nobody_stops_and_is_dismissed():
+    a = _unfinished("Sales", 0.9)["assessment"]
+    assert not autorun._stop_if_nobody(a, [autorun._seen(a)])  # once is not enough
+    assert autorun._verdict(a)[0] == "unfinished"
+    assert autorun._stop_if_nobody(a, [autorun._seen(a), autorun._seen(a)])
+    verdict, reason = autorun._verdict(a)
+    assert verdict == "dismissed" and "nobody responsible" in reason
+    assert autorun.followups([{**_unfinished("Sales", 0.9), "assessment": a}], set()) == []
+    unsure = _unfinished("Sales", 0.6)["assessment"]
+    assert not autorun._stop_if_nobody(unsure, [autorun._seen(unsure)] * 2)  # not sure enough: follow it up
+    named = _unfinished("N", 0.9, "p-7")["assessment"]
+    assert not autorun._stop_if_nobody(named, [autorun._seen(named)] * 2)
+
+
+def test_work_lead_stops_asking_once_two_assessments_name_nobody(monkeypatch):
+    asked = []
+    monkeypatch.setattr(autorun.runs, "requested", lambda d, r: set(asked))
+    monkeypatch.setattr(autorun, "_request", lambda job, c, tx: asked.append(tx) or True)
+    monkeypatch.setattr(autorun, "_read", lambda *a: None)
+    monkeypatch.setattr(autorun, "_next_entries", lambda d, lead, a, e: e)
+    monkeypatch.setattr(autorun, "_pattern_context", lambda d, lead: None)
+    monkeypatch.setattr(autorun, "_try", lambda job, c, lead, a, s: (a, s))
+    monkeypatch.setattr(autorun, "_extras", lambda job, c, lead, a, s: (a, s))
+    monkeypatch.setattr(autorun, "client", lambda d: type("C", (), {"insert": lambda *a, **k: None})())
+    monkeypatch.setattr(autorun.investigator, "assess", lambda *a, **k: {
+        "recommendation": "request_more", "responsible_name": "", "responsible_person_id": "", "confidence": 0.92,
+        "summary": "nobody", "next_entries": ["E9"]})
+    job = type("J", (), {"dataset": "practice", "run_id": "r", "job_id": "j", "event": lambda self, t: None,
+                         "stop_requested": lambda self: False})()
+    lead = {"lead_type": "counterparty", "lead_id": "Sales", "lead_name": "Sales", "entries": ["E1", "E2", "E3"],
+            "followup": True, "history": [{"person": "", "confidence": 0.95}]}
+    r = autorun._work_lead(job, None, lead)
+    assert asked == []  # the re-assessment is the second 'nobody': no new requests
+    assert autorun._verdict(r["assessment"])[0] == "dismissed" and len(r["history"]) == 2
+
+
+def test_failed_lead_is_tried_once_more_then_given_up(monkeypatch):
+    calls = []
+
+    def work(job, client_, lead):
+        calls.append(lead["lead_id"])
+        if lead["lead_id"] == "Mei":
+            raise RuntimeError("504 DEADLINE_EXCEEDED")
+        return {**lead, "assessment": {"recommendation": "drop", "responsible_name": ""}, "spent": 1}
+    plan = [{"lead_type": "person", "lead_id": i, "lead_name": i, "entries": ["E"]} for i in ("Mei", "Ann")]
+    monkeypatch.setattr(autorun, "_plan", lambda job: [dict(x) for x in plan])
+    monkeypatch.setattr(autorun, "_work_lead", work)
+    for f in ("_annotate", "pattern_actors"):
+        monkeypatch.setattr(autorun, f, lambda *a, **k: [])
+    monkeypatch.setattr(autorun, "discovered_actors", lambda *a, **k: [])
+    monkeypatch.setattr(autorun, "_merge_reworked", lambda job, results, seen: results)
+    monkeypatch.setattr(autorun, "_conclude", lambda *a, **k: {})
+    monkeypatch.setattr(autorun, "accused_people", lambda d: [])
+    monkeypatch.setattr(autorun, "PbcClient", lambda d: None)
+    monkeypatch.setattr(autorun.docrequests, "sweep", lambda *a: 0)
+    monkeypatch.setattr(autorun.docrequests, "waiting_count", lambda *a: 0)
+    events = []
+    job = type("J", (), {"dataset": "practice", "run_id": "r", "job_id": "j", "params": {"target": 3},
+                         "progress": {}, "budget_left": 10, "cap_reached": False, "status": "running",
+                         "event": lambda self, t: events.append(t), "save": lambda self, s, p, e="": None,
+                         "heartbeat": lambda self: None, "stop_requested": lambda self: False,
+                         "bump": lambda self, **k: None})()
+    autorun._run(job)
+    assert sorted(calls) == ["Ann", "Mei", "Mei"]  # retried once, not lost, not retried for ever
+    assert any("trying it once more" in e for e in events) and any("giving up" in e for e in events)
