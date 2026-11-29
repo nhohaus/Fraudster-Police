@@ -18,11 +18,13 @@ from pydantic import BaseModel, Field
 
 from . import runs
 from .assist import router as assist_router
+from .chat import router as chat_router
 from .company import router as company_router
 from .config import REPO_ROOT, settings
 from .db import query_dicts
 from .download import ensure_records
 from .leads import router as leads_router
+from .ledger import router as ledger_router
 from .pbc_client import BudgetExceeded, PbcClient, valid_doc_id, valid_tx
 from .review import router as review_router
 
@@ -45,6 +47,8 @@ app.include_router(leads_router)
 app.include_router(assist_router)
 app.include_router(company_router)
 app.include_router(review_router)
+app.include_router(ledger_router)
+app.include_router(chat_router)
 
 
 # Requests that change state or cost money (metered units, Gemini) must carry this header. Browsers do not

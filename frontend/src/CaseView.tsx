@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import AccuseDialog, { type Assessment } from './AccuseDialog'
+import ChatPanel from './ChatPanel'
 import AccusePerson, { PersonPicker, type PersonRef } from './AccusePerson'
 import { get } from './api'
 import EntryDrawer from './EntryPanel'
@@ -50,6 +51,7 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
   const [entry, setEntry] = useState<string | null>(null)
   const [accuse, setAccuse] = useState(false)
   const [picking, setPicking] = useState(false)
+  const [chat, setChat] = useState(false)
   const [picked, setPicked] = useState<PersonRef | null>(null)
   const [openStep, setOpenStep] = useState<Record<string, boolean>>({})
   const peopleData = usePeople(runId, caseId)
@@ -220,6 +222,12 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
 
       {doc && <DocViewer d={doc.d} highlight={doc.hl} onClose={() => setDocState(null)} />}
       {entry && <EntryDrawer entry={entry} runId={runId} onClose={() => setEntry(null)} onSpent={onSpent} />}
+      <button className="btn primary chat-fab" onClick={() => setChat(true)}>Ask about this case</button>
+      {chat && <ChatPanel runId={runId} caseId={caseId} subject="this case" onClose={() => setChat(false)} onSpent={onSpent}
+        onEntry={id => setEntry(id)} onDoc={id => setDocState({ d: idx[id] ?? { document_id: id, filename: id } })}
+        onDraft={() => { setChat(false); if (c.person.person_id) setAccuse(true); else setPicking(true) }}
+        suggestions={[c.person.name ? `Is what ${c.person.name.split(' ')[0]} did normal for a ${c.person.title || 'person in this job'}?` : 'Who is most likely responsible, and why?',
+          'Who else acted in these entries?', c.person.name ? `What would clear ${c.person.name.split(' ')[0]}?` : 'What would settle this case?']} />}
       {picking && <PersonPicker runId={runId} onClose={() => setPicking(false)} onPick={p => { setPicking(false); setPicked(p) }}
         involved={(peopleData?.people ?? []).map(p => ({ person_id: p.person_id, name: p.name, title: p.title }))} />}
       {picked && <AccusePerson runId={runId} person={picked} verdict={c.verdict} reason={c.reason}

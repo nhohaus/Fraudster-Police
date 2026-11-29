@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { get } from './api'
 import AccusePerson from './AccusePerson'
+import ChatPanel from './ChatPanel'
+import { ledgerLink } from './Ledger'
 import { money } from './format'
 
 type Policy = { key: string; title: string; meta: Record<string, string>; rules: { rule: string; text: string }[]; files: { path: string; kind: string }[]; source: string }
@@ -93,6 +95,7 @@ const statusOf = (p: Person) => p.accused === 1 ? ['ok', 'confirmed'] : p.accuse
 
 function OrgView({ runId, onOpenCase, onSpent }: { runId: string; onOpenCase: (caseId: string) => void; onSpent: () => void }) {
   const [accusing, setAccusing] = useState<Person | null>(null)
+  const [asking, setAsking] = useState<Person | null>(null)
   const [people, setPeople] = useState<Person[] | null>(null)
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [q, setQ] = useState('')
@@ -165,11 +168,14 @@ function OrgView({ runId, onOpenCase, onSpent }: { runId: string; onOpenCase: (c
             {selCases.map(c => <button key={c.case_id} className="docchip" onClick={() => onOpenCase(c.case_id)} title={c.how}>
               <i className={`dot ${c.verdict === 'suggested' ? 'high' : c.verdict === 'review' ? 'med' : 'low'}`} />{c.person_name || c.lead_name} <span className="muted">· {c.how}</span></button>)}</div>
             : <p className="tl-small muted">Not in any case of this run.</p>)}
-          <div className="tl-buttons"><button className="btn" onClick={() => setAccusing(selP)}>Accuse {selP.name}…</button></div>
+          <div className="tl-buttons"><button className="btn" onClick={() => setAsking(selP)}>Ask about {selP.name.split(' ')[0]}</button><a className="btn" href={ledgerLink({ person_id: selP.person_id })}>See their entries in the Ledger</a><button className="btn" onClick={() => setAccusing(selP)}>Accuse {selP.name}…</button></div>
           {(kids[selP.person_id]?.length ?? 0) > 0 && <p className="tl-small muted">Manages {kids[selP.person_id].length}: {kids[selP.person_id].slice(0, 8).map(k => k.name).join(', ')}{kids[selP.person_id].length > 8 ? '…' : ''}</p>}
         </div>
       )}
 
+      {asking && <ChatPanel runId={runId} personId={asking.person_id} subject={asking.name} onClose={() => setAsking(null)} onSpent={onSpent}
+        onDraft={() => { setAccusing(asking); setAsking(null) }}
+        suggestions={[`Is ${asking.name.split(' ')[0]}'s activity normal for a ${asking.title}?`, `What did the rules flag for ${asking.name.split(' ')[0]}?`, 'Who do they work with most?']} />}
       {accusing && <AccusePerson runId={runId} person={accusing} onClose={() => setAccusing(null)} onSent={() => { setAccusing(null); onSpent() }} onSpent={onSpent} />}
       <div className="card depts">
         {depts.map(([dept, members]) => {

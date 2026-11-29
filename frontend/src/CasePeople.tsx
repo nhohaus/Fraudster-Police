@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { get } from './api'
 import { type PersonRole, roleInfo } from './caseInsights'
+import { ledgerLink } from './Ledger'
 import { money, sourceLabel } from './format'
 
 type Delegation = { from: string; to: string; valid_from: string; valid_to: string; scope: string; source: string }
@@ -99,6 +100,7 @@ export function PersonBody({ p, ids, onRecord }: { p: Profile; ids: Set<string>;
                   <p className="tl-small muted">Usually prepares {p.activity.prep_sources.map(sourceLabel).join(', ') || 'nothing'}; usually approves {p.activity.appr_sources.map(sourceLabel).join(', ') || 'nothing'}.
                     {p.prepared_here.length > 0 && ` In this case keyed ${p.prepared_here.join(', ')}.`}
                     {p.approvals.length > 0 && ` Approved ${p.approvals.map(a => a.entry_number).join(', ')} in this case.`}</p>
+                  <p className="tl-small"><a className="linkish" href={ledgerLink({ person_id: p.person_id })}>See all of {p.name.split(' ')[0]}’s entries in the Ledger →</a></p>
                   {p.acts.length > 0 && <ul className="why">{p.acts.map((a, i) => <li key={i}><span className="muted">{a.transaction_id}:</span> {a.detail}</li>)}</ul>}
                 </div>
   )

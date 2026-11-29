@@ -631,3 +631,31 @@ table.simple td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .pick-row:hover { background: var(--panel-2); }
 .pick-row .linkish { margin-left: auto; }
 .accuse-any { margin-left: auto; }
+.lg-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.lg-sort { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.lg-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); gap: 10px; align-items: end; }
+.lg-filters select.search, .lg-filters input.search { width: 100%; }
+.lg-rules { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.lg-rules .sev { text-transform: none; letter-spacing: 0; white-space: normal; }
+.lg-held { display: inline-block; margin-top: 4px; font-size: 11px; color: var(--ok); }
+.lg-pager { display: flex; gap: 12px; align-items: center; justify-content: center; }
+.drawer.chat { width: min(520px, 100vw); z-index: 19; }
+.chat-scrim { z-index: 18; }  /* entries and documents opened from the chat stack on top of it */
+.chat-body { flex: 1; gap: 12px; }
+.chat-msg { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); display: grid; gap: 6px; }
+.chat-msg.auditor { background: var(--panel-2); margin-left: 32px; }
+.chat-msg.assistant { margin-right: 16px; }
+.chat-text { font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cites { white-space: normal; }
+.cite { font: 11px ui-monospace, Menlo, monospace; border: 1px solid var(--line); background: var(--panel-2); color: var(--accent, var(--ink));
+  border-radius: 6px; padding: 1px 5px; margin: 0 2px; cursor: pointer; }
+.cite:hover { border-color: var(--ink); }
+.chat-sugg { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-ask { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); }
+.chat-ask .chat-name { grid-column: 1 / -1; max-width: 220px; }
+.chat-ask textarea { font: inherit; font-size: 14px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; resize: vertical; min-width: 0; }
+.chat-fab { position: fixed; right: 20px; bottom: 20px; z-index: 15; box-shadow: var(--shadow); }
+.ledger table { table-layout: fixed; }
+.ledger td { overflow-wrap: anywhere; }
+.ledger td.num { width: 110px; }
+@media (max-width: 600px) { .ledger { padding: 16px; } .ledger td:first-child { width: 96px !important; } .ledger td.num { width: 84px; } .lg-sort { margin-left: 0; } }

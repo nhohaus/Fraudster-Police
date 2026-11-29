@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { get } from './api'
 import AccusePerson from './AccusePerson'
+import ChatPanel from './ChatPanel'
 import EntryDrawer from './EntryPanel'
 import { money, roleLabel, severity, severityLabel, sourceLabel } from './format'
 
@@ -36,6 +37,7 @@ export default function Investigate({ runId, onSpent }: { runId: string; onSpent
   const [err, setErr] = useState('')
   const [held, setHeld] = useState<Set<string>>(new Set())
   const [accusing, setAccusing] = useState(false)
+  const [asking, setAsking] = useState(false)
 
   const loadHeld = () => get<{ transaction_id: string }[]>(`/api/runs/${runId}/requests`)
     .then(rs => setHeld(new Set(rs.map(r => r.transaction_id)))).catch(() => {})
@@ -129,7 +131,8 @@ export default function Investigate({ runId, onSpent }: { runId: string; onSpent
                 <h1>{sel.name}</h1>
                 <div className="sub">{[sel.title ?? kindLabel[sel.kind ?? ''], sel.department].filter(Boolean).join(' · ')}</div>
               </div>
-              {kind === 'person' && <button className="btn accuse-any" onClick={() => setAccusing(true)}>Accuse {sel.name}…</button>}
+              {kind === 'person' && <div className="tl-buttons accuse-any"><button className="btn" onClick={() => setAsking(true)}>Ask about {sel.name.split(' ')[0]}</button>
+                <button className="btn" onClick={() => setAccusing(true)}>Accuse {sel.name}…</button></div>}
               {sel.score > 0 && (
                 <div className="score-big">
                   <b>{Math.round(sel.score)}</b>
@@ -223,6 +226,9 @@ export default function Investigate({ runId, onSpent }: { runId: string; onSpent
         )}
       </section>
 
+      {asking && sel && kind === 'person' && <ChatPanel runId={runId} personId={sel.id} subject={sel.name} onClose={() => setAsking(false)}
+        onSpent={() => { onSpent(); loadHeld() }} onDraft={() => { setAsking(false); setAccusing(true) }}
+        suggestions={[`Is ${sel.name.split(' ')[0]}'s activity normal for their job?`, 'Which flagged entry would settle this lead?', `What would clear ${sel.name.split(' ')[0]}?`]} />}
       {accusing && sel && kind === 'person' && <AccusePerson runId={runId} person={{ person_id: sel.id, name: sel.name, title: sel.title }}
         onClose={() => setAccusing(false)} onSent={() => { setAccusing(false); onSpent() }} onSpent={() => { onSpent(); loadHeld() }} />}
       {entry && <EntryDrawer entry={entry} runId={runId} onClose={() => setEntry(null)} onSpent={() => { onSpent(); loadHeld() }} />}

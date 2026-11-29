@@ -12,7 +12,9 @@ type Usage = { remote: { metered_units: number }; local_units: number; budget: n
 type View = 'report' | 'investigate' | 'ledger' | 'runs' | 'company' | 'review'
 
 export default function App() {
-  const [view, setView] = useState<View>(location.hash.startsWith('#company') ? 'company' : location.hash.startsWith('#review') ? 'review' : 'report')
+  const fromHash = (): View | null => location.hash.startsWith('#company') ? 'company' : location.hash.startsWith('#review') ? 'review' : location.hash.startsWith('#ledger') ? 'ledger' : null
+  const [view, setView] = useState<View>(() => fromHash() ?? 'report')
+  useEffect(() => { const on = () => { const v = fromHash(); if (v) setView(v) }; addEventListener('hashchange', on); return () => removeEventListener('hashchange', on) }, [])
   const [usage, setUsage] = useState<Usage | null>(null)
   const [runs, setRuns] = useState<Run[]>([])
   const [runId, setRunId] = useState(savedRun())
