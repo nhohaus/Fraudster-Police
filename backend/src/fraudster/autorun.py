@@ -953,6 +953,14 @@ def _verdict(a: dict, require_trial: bool | None = None) -> tuple[str, str]:
         wanted = ", ".join((a.get("next_entries") or [])[:3])
         return "unfinished", ("needs more documents" + (f" ({wanted})" if wanted else "") + ": "
                               + (a.get("reasoning") or "")[:240])
+    if a.get("pattern") and a.get("recommendation") == "drop" and a.get("responsible_person_id"):
+        # the same documented act on many entries of different counterparties: the AI found each explainable, but
+        # a person checks that the explanation covers every entry (never a suggestion this way, never silently gone)
+        p, rn = a["pattern"], a.get("role_normal") or {}
+        peers = ", ".join(f"{k} {v}" for k, v in (rn.get("peers") or {}).items()) or "no peers with the same title"
+        return "review", (f"pattern: {p.get('act')} on {len(p.get('entries') or [])} entries of "
+                          f"{len(p.get('counterparties') or [])} counterparties (peers: {peers}); the AI found it explainable"
+                          f" - check every entry: {(a.get('reasoning') or '')[:200]}")
     if a.get("recommendation") == "drop" or not a.get("responsible_name"):
         return "dismissed", a.get("reasoning", "")[:300] or "no responsible person found"
     if not a.get("responsible_person_id"):

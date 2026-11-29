@@ -424,3 +424,13 @@ def test_role_normal_compares_with_peers_of_the_same_title(monkeypatch):
     monkeypatch.setattr(autorun, "query_dicts", q)
     r = autorun.role_normal("practice", "p-167", "HOLD_RELEASED_BY", 6)
     assert r["peers"] == {"Dev": 1, "Ann": 0} and r["peer_average"] == 0.5 and r["ratio_to_peers"] == 12.0
+
+
+def test_a_pattern_the_ai_would_drop_goes_to_review_not_away():
+    a = _lead("Laura", "p-167", 0.3, rec="drop")["assessment"]
+    a["pattern"] = {"act": "HOLD_RELEASED_BY", "entries": ["E1", "E2", "E3", "E4"], "counterparties": ["A", "B", "C", "D"]}
+    a["role_normal"] = {"peers": {"Dev": 0}}
+    verdict, reason = autorun._verdict(a)
+    assert verdict == "review" and "4 entries of 4 counterparties" in reason and "Dev 0" in reason
+    del a["pattern"]
+    assert autorun._verdict(a)[0] == "dismissed"

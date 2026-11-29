@@ -383,6 +383,11 @@ def assess(dataset: str, run_id: str, lead_type: str, lead_id: str, lead_name: s
     a["target_rules"] = target_rules(dataset, set(related))
     if pattern:
         a["pattern"], a["role_normal"] = {k: v for k, v in pattern.items() if k != "role_normal"}, pattern.get("role_normal")
+        if not (a.get("responsible_name") or "").strip() and lead_type == "person":  # the case stays about the pattern's person
+            p = query_dicts(dataset, "SELECT name, employee_no, title FROM people WHERE person_id = {p:String}", {"p": lead_id})
+            if p:
+                a.update(responsible_name=p[0]["name"], responsible_person_id=lead_id, employee_no=p[0]["employee_no"],
+                         title=p[0]["title"], responsible_from_pattern=True)
     a["mentioned_entries"], a["named_people"] = _mentions(dataset, related, held_ids)
     _hard_link_check(dataset, a, related)
     a["summary"] = (f"{name or 'Nobody'} · {a.get('recommendation')} · confidence {a.get('confidence', 0):.0%}")
