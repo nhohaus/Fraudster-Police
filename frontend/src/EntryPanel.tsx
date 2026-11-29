@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { get, post } from './api'
+import { openDocuments } from './DocumentViewer'
 import { money, sourceLabel } from './format'
 
 type Line = Record<string, string | number>
@@ -79,12 +80,12 @@ export default function EntryDrawer({ entry, runId, onClose, onSpent }: { entry:
             {!checked ? <p className="muted">Checking…</p> : docs ? (
               docs.documents.length ? (
                 <div className="docs">
-                  {docs.documents.map(d => (
-                    <a key={d.document_id} className="doc" href={`/api/documents/${d.document_id}`} target="_blank" rel="noreferrer">
+                  {docs.documents.map((d, k) => (
+                    <button key={d.document_id} className="doc" onClick={() => openDocuments(docs.documents.map(x => ({ ...x, transaction_id: entry })), k)}>
                       <span className="ext">{d.filename.split('.').pop()}</span>
                       <span>{d.filename}</span>
                       <span className="muted" style={{ marginLeft: 'auto', fontSize: 12 }}>{d.document_id}</span>
-                    </a>
+                    </button>
                   ))}
                 </div>
               ) : <p className="muted">No documents held for this entry ({docs.status}).</p>

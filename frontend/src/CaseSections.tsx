@@ -1,4 +1,5 @@
-import { isRecord, recordUrl, type Doc, type Flow, type Gate, type NextStep, type PersonRole, type StoryEvent, type Strength, type Trial, docsFor, roleInfo } from './caseInsights'
+import { openRecordFile } from './DocumentViewer'
+import { isRecord, type Doc, type Flow, type Gate, type NextStep, type PersonRole, type StoryEvent, type Strength, type Trial, docsFor, roleInfo } from './caseInsights'
 import { money } from './format'
 
 type OpenDoc = (d: Doc) => void
@@ -17,7 +18,7 @@ export function DocChips({ docs, onDoc }: { docs: Doc[]; onDoc: OpenDoc }) {
 
 /** A company record (policy, disclosures, covenant certificate...) cited as evidence: opens the original file. */
 export function RecordChip({ id }: { id: string }) {
-  return <a className="docchip rec" href={recordUrl(id)} target="_blank" rel="noreferrer" title="company record">🏢 {id.slice(4)}</a>
+  return <button className="docchip rec" onClick={() => openRecordFile(id)} title="company record">🏢 {id.slice(4)}</button>
 }
 
 const levelLabel = { strong: 'Strong evidence', moderate: 'Partial evidence', thin: 'Thin evidence' }

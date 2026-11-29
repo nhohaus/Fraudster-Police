@@ -4,6 +4,7 @@ import Investigate from './Leads'
 import Ledger from './Ledger'
 import Report from './Report'
 import Company from './Company'
+import { DocumentHost } from './DocumentViewer'
 import Review from './Review'
 import Runs from './Runs'
 import { type Run, saveRun, savedRun } from './runStore'
@@ -60,6 +61,7 @@ export default function App() {
       {view === 'ledger' && <Ledger runId={runId} onSpent={refresh} />}
       {view === 'company' && <Company key={runId} runId={runId} onSpent={refresh} onOpenCase={id => { history.replaceState(null, '', `#case=${encodeURIComponent(id)}`); setView('report') }} />}
       {view === 'review' && <Review key={runId} runId={runId} onOpenCase={(id, run) => { if (run && run !== runId) switchRun(run); history.replaceState(null, '', `#case=${encodeURIComponent(id)}`); setView('report') }} />}
+      <DocumentHost />
       {view === 'runs' && <Runs runs={runs} current={runId} onSwitch={switchRun} onChanged={refresh} />}
     </>
   )

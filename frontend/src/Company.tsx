@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { get } from './api'
 import AccusePerson from './AccusePerson'
+import { openRecordFile } from './DocumentViewer'
 import ChatPanel from './ChatPanel'
 import { ledgerLink } from './Ledger'
 import { money } from './format'
@@ -17,7 +18,6 @@ type Branch = { branch: string; planned: number; examined: number; units: number
 type Lead = { lead_type: string; lead_id: string; lead_name: string; units: number; score: number | null; verdict: string; case_id: string
   entries: { entry: string; why: { rule: string; title: string; weight: number }[] }[] }
 
-const recordUrl = (path: string) => `/api/records/file/${path.split('/').map(encodeURIComponent).join('/')}`
 const tabs = [['policies', 'Policies'], ['org', 'Organisation'], ['coverage', 'Coverage']] as const
 type Tab = typeof tabs[number][0]
 
@@ -61,19 +61,19 @@ function PoliciesView() {
             </div>
             {pol.rules.length ? <dl className="rules">{pol.rules.map((r, i) => <div key={i}><dt>{r.rule}</dt><dd>{r.text}</dd></div>)}</dl>
               : <p className="muted tl-small">No text could be read from this file: open the original.</p>}
-            <div className="docchips">{pol.files.map(f => <a key={f.path} className="docchip" href={recordUrl(f.path)} target="_blank" rel="noreferrer">📄 {f.path}</a>)}</div>
+            <div className="docchips">{pol.files.map(f => <button key={f.path} className="docchip" onClick={() => openRecordFile(f.path)}>📄 {f.path}</button>)}</div>
           </div>
         ))}
       </div>
 
       {p.authority.length > 0 && <div className="card tablecard">
-        <div className="card-head"><h2>Approval limits by job title</h2><p>the most each role may approve <a href={recordUrl(p.authority[0]._path || 'company/authority-matrix.csv')} target="_blank" rel="noreferrer">source</a></p></div>
+        <div className="card-head"><h2>Approval limits by job title</h2><p>the most each role may approve <button className="linkish" onClick={() => openRecordFile(p.authority[0]._path || 'company/authority-matrix.csv')}>source</button></p></div>
         <div className="scroll-x"><table className="simple"><thead><tr>{cols(p.authority).map(k => <th key={k}>{k}</th>)}</tr></thead>
           <tbody>{p.authority.map((r, i) => <tr key={i}>{cols(p.authority).map(k => <td key={k} className={/limit/i.test(k) ? 'num' : ''}>{/limit/i.test(k) && !isNaN(Number(r[k])) ? money(r[k]) : r[k]}</td>)}</tr>)}</tbody></table></div>
       </div>}
 
       {Object.keys(rights).length > 0 && <div className="card tablecard">
-        <div className="card-head"><h2>System access rights by job title</h2><p>what each role can do in the systems <a href={recordUrl(p.access_rights[0]._path || 'company/access-rights.csv')} target="_blank" rel="noreferrer">source</a></p></div>
+        <div className="card-head"><h2>System access rights by job title</h2><p>what each role can do in the systems <button className="linkish" onClick={() => openRecordFile(p.access_rights[0]._path || 'company/access-rights.csv')}>source</button></p></div>
         <div className="rights">{Object.entries(rights).map(([t, rs]) => <div key={t}><b>{t}</b><div className="pills">{rs.map(r => <span key={r} className="pill">{r}</span>)}</div></div>)}</div>
       </div>}
 

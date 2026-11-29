@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { get, post } from './api'
 import EntryDrawer from './EntryPanel'
-import { isRecord, recordUrl } from './caseInsights'
+import { isRecord } from './caseInsights'
+import { openDocuments, openRecordFile } from './DocumentViewer'
 
 type Meta = { citations?: string[]; unverified?: string[]; requests?: string[]; open_draft?: boolean; tools?: string[] }
 type Msg = { role: 'auditor' | 'assistant'; author?: string; text: string; meta: Meta; at?: string }
@@ -46,9 +47,13 @@ export default function ChatPanel({ runId, caseId = '', personId = '', subject, 
       setRequested(r => ({ ...r, [tx]: 'done' })); onSpent()
     } catch (e) { setRequested(r => ({ ...r, [tx]: String(e) })) }
   }
+  const docsOf = (id: string) => {
+    const m = (msgs ?? []).find(x => x.meta.citations?.includes(id))
+    return (m?.meta.citations ?? [id]).filter(x => x.startsWith('doc-')).map(x => ({ document_id: x }))
+  }
   const openId = (id: string) => {
-    if (isRecord(id)) window.open(recordUrl(id), '_blank', 'noopener')
-    else if (id.startsWith('doc-')) onDoc ? onDoc(id) : window.open(`/api/documents/${encodeURIComponent(id)}`, '_blank', 'noopener')
+    if (isRecord(id)) openRecordFile(id)
+    else if (id.startsWith('doc-')) onDoc ? onDoc(id) : openDocuments(docsOf(id), Math.max(docsOf(id).findIndex(x => x.document_id === id), 0))
     else onEntry ? onEntry(id) : setEntry(id)
   }
 

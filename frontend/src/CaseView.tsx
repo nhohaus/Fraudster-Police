@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import AccuseDialog, { type Assessment } from './AccuseDialog'
 import ChatPanel from './ChatPanel'
 import AccusePerson, { PersonPicker, type PersonRef } from './AccusePerson'
 import { get } from './api'
 import EntryDrawer from './EntryPanel'
+import { openDocuments, openRecordFile } from './DocumentViewer'
 import { money, sourceLabel } from './format'
-import { type Check, type Doc, type Step, approvalSetByOther, isBooks, isRecord, recordUrl, docsFor, docIndex, gate, moneyFlow, mockTrial, nextStep, normalizeTrial, roles, story, strength } from './caseInsights'
+import { type Check, type Doc, type Step, approvalSetByOther, isBooks, isRecord, docsFor, docIndex, gate, moneyFlow, mockTrial, nextStep, normalizeTrial, roles, story, strength } from './caseInsights'
 import { Claim, ForAndAgainst, GatePills, NextCheck, Roles, StoryAndMoney, StrengthBar, kindIcon, pretty } from './CaseSections'
 import CasePeople, { usePeople } from './CasePeople'
 import CaseMap from './CaseMap'
@@ -46,8 +47,6 @@ const linkLabel: Record<string, string> = {
 export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: string; caseId: string; onBack: () => void; onSpent: () => void }) {
   const [c, setC] = useState<CaseFile | null>(null)
   const [err, setErr] = useState('')
-  const [doc, setDocState] = useState<{ d: Doc; hl?: string } | null>(null)
-  const setDoc = (d: Doc, hl?: string) => isRecord(d.document_id) ? void window.open(recordUrl(d.document_id), '_blank', 'noopener') : setDocState({ d, hl })
   const [entry, setEntry] = useState<string | null>(null)
   const [accuse, setAccuse] = useState(false)
   const [picking, setPicking] = useState(false)
@@ -81,7 +80,14 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
   const ruleParsed = new Set(c.trail.flatMap(s => s.hard_links.flatMap(l => l.document_ids)))
   const people = roles(c)
   const openEntry = (tx: string) => setEntry(tx)
-  const openRecord = (path: string) => window.open(`/api/records/file/${path}`, '_blank', 'noopener')
+  const openRecord = (path: string) => openRecordFile(path)
+  // Read the case's documents one after another: the viewer gets them all, in trail order, opened at the one clicked.
+  const setDoc = (d: Doc, hl?: string) => {
+    if (isRecord(d.document_id)) return openDocuments([{ ...d, kind: 'company_record' }], 0, hl)
+    const all = Object.values(idx).filter(x => !isRecord(x.document_id))
+    const k = all.findIndex(x => x.document_id === d.document_id)
+    openDocuments(k >= 0 ? all : [d, ...all], Math.max(k, 0), hl)
+  }
 
   return (
     <div className="ledger casepage">
@@ -220,11 +226,10 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
           {!c.person.person_id ? 'Choose a person to accuse…' : c.verdict === 'suggested' ? 'Review the accusation…' : 'Accuse against the gate…'}</button>
       </div>
 
-      {doc && <DocViewer d={doc.d} highlight={doc.hl} onClose={() => setDocState(null)} />}
       {entry && <EntryDrawer entry={entry} runId={runId} onClose={() => setEntry(null)} onSpent={onSpent} />}
       <button className="btn primary chat-fab" onClick={() => setChat(true)}>Ask about this case</button>
       {chat && <ChatPanel runId={runId} caseId={caseId} subject="this case" onClose={() => setChat(false)} onSpent={onSpent}
-        onEntry={id => setEntry(id)} onDoc={id => setDocState({ d: idx[id] ?? { document_id: id, filename: id } })}
+        onEntry={id => setEntry(id)} onDoc={id => setDoc(idx[id] ?? { document_id: id, filename: id })}
         onDraft={() => { setChat(false); if (c.person.person_id) setAccuse(true); else setPicking(true) }}
         suggestions={[c.person.name ? `Is what ${c.person.name.split(' ')[0]} did normal for a ${c.person.title || 'person in this job'}?` : 'Who is most likely responsible, and why?',
           'Who else acted in these entries?', c.person.name ? `What would clear ${c.person.name.split(' ')[0]}?` : 'What would settle this case?']} />}
@@ -237,42 +242,5 @@ export default function CaseView({ runId, caseId, onBack, onSpent }: { runId: st
         verdict={c.verdict} reason={c.reason} gate={g}
         runId={runId} onClose={() => setAccuse(false)} onSent={() => { setAccuse(false); onSpent() }} />}
     </div>
-  )
-}
-
-/** Terms worth finding in a document: account and person ids, amounts, dates and names from the claim. */
-function terms(claim = ''): string[] {
-  const t = [...claim.matchAll(/ACCT-\d+|p-\d{5}|\d{1,3}(?:,\d{3})*\.\d{2}|\d{4}-\d{2}-\d{2}|[A-Z][a-z]+ [A-Z]\. [A-Z][a-z]+|[A-Z]{2,}-[\w-]+/g)].map(m => m[0])
-  return [...new Set(t.flatMap(x => /^\d/.test(x) && x.includes(',') ? [x, x.replace(/,/g, '')] : [x]))]
-}
-
-function Highlighted({ text, words }: { text: string; words: string[] }) {
-  const ref = useRef<HTMLPreElement>(null)
-  useEffect(() => { ref.current?.querySelector('mark')?.scrollIntoView({ block: 'center' }) }, [text])
-  if (!words.length) return <pre className="doctext">{text}</pre>
-  const re = new RegExp(`(${words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'g')
-  return <pre ref={ref} className="doctext">{text.split(re).map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)}</pre>
-}
-
-function DocViewer({ d, highlight, onClose }: { d: Doc; highlight?: string; onClose: () => void }) {
-  const words = terms(highlight)
-  const [text, setText] = useState<{ text: string | null; filename: string; kind: string } | null>(null)
-  useEffect(() => { get<{ text: string | null; filename: string; kind: string }>(`/api/documents/${d.document_id}/text`).then(setText).catch(() => setText({ text: null, filename: d.filename, kind: '' })) }, [d.document_id, d.filename])
-  return (
-    <>
-      <div className="scrim" onClick={onClose} />
-      <aside className="drawer" role="dialog" aria-label={d.filename}>
-        <div className="drawer-head"><h3 style={{ fontFamily: 'inherit' }}>{kindIcon(d.kind)} {pretty(d.kind) || d.filename}</h3><button className="x" onClick={onClose} aria-label="Close">×</button></div>
-        <div className="drawer-body">
-          <p className="muted tl-small">{d.filename} · {d.document_id}{d.transaction_id ? ` · behind ${d.transaction_id}` : ''}</p>
-          {highlight && <p className="tl-small">Looking for: {words.length ? words.map(w => <mark key={w}>{w}</mark>).reduce<React.ReactNode[]>((a, x) => [...a, a.length ? ' ' : '', x], []) : <span className="muted">no ids, amounts or names in this claim: read the summary below</span>}</p>}
-          {!!d.shows?.length && <div className="summary"><b>What this document shows</b><ul className="why">{d.shows.map((x, i) => <li key={i} className={x.red_flag ? 'flagtext' : ''}>{x.statement}</li>)}</ul></div>}
-          {text === null ? <p className="muted">Loading…</p> : text.text
-            ? <Highlighted text={text.text} words={words} />
-            : <p className="muted">This document is a PDF or image. Open the original to read it.</p>}
-          <a className="btn" href={`/api/documents/${d.document_id}`} target="_blank" rel="noreferrer">Download the original</a>
-        </div>
-      </aside>
-    </>
   )
 }

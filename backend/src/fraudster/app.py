@@ -64,7 +64,21 @@ SECURITY_HEADERS = {
     "Strict-Transport-Security": "max-age=31536000",
 }
 # Evidence files (HTML from the API or the records zip) render in a sandbox: no scripts, no same-origin access.
-SANDBOX_HEADERS = {"Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"}
+# Our own pages may frame them (the inline viewer); no other site can.
+SANDBOX_HEADERS = {"Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'self'",
+                   "X-Frame-Options": "SAMEORIGIN"}
+INLINE_TYPES = {".pdf": "application/pdf", ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
+                ".csv": "text/csv; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}
+
+
+def evidence_file(path: Path, download: bool = False) -> FileResponse:
+    """An evidence file with its real type, shown inline (or saved, when asked), always inside the sandbox."""
+    from urllib.parse import quote
+    mime = INLINE_TYPES.get(path.suffix.lower(), "application/octet-stream")
+    how = "attachment" if download or mime == "application/octet-stream" else "inline"
+    return FileResponse(path, media_type=mime, headers={**SANDBOX_HEADERS,
+                        "Content-Disposition": f"{how}; filename*=UTF-8''{quote(path.name)}", "Cache-Control": "private, max-age=3600"})
 
 
 def on_cloud_run() -> bool:
@@ -186,13 +200,13 @@ def records(dataset: str | None = None):
 
 
 @app.get("/api/records/file/{path:path}")
-def record_file(path: str, dataset: str | None = None):
+def record_file(path: str, dataset: str | None = None, download: bool = False):
     ensure_records(ds(dataset), wait=30)
     root = (settings().data_dir / ds(dataset) / "records").resolve()
     p = (root / path).resolve()
     if root not in p.parents or not p.is_file():
         raise HTTPException(404)
-    return FileResponse(p, headers=SANDBOX_HEADERS)
+    return evidence_file(p, download)
 
 
 class PbcRequest(BaseModel):
@@ -268,7 +282,7 @@ def runs_archive(run_id: str, archived: bool = True, dataset: str | None = None)
 
 
 @app.get("/api/documents/{document_id}")
-def document(document_id: str, dataset: str | None = None):
+def document(document_id: str, dataset: str | None = None, download: bool = False):
     try:
         valid_doc_id(document_id)
     except ValueError as e:
@@ -277,7 +291,7 @@ def document(document_id: str, dataset: str | None = None):
     d = c.find_document(document_id)
     if d is None:
         raise HTTPException(404, "document not received yet")
-    return FileResponse(c.download(d), headers=SANDBOX_HEADERS)
+    return evidence_file(c.download(d), download)
 
 
 # Serve the built frontend in production (mise run build && mise run serve).
