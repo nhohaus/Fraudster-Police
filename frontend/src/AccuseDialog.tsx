@@ -48,7 +48,6 @@ export default function AccuseDialog({ a, runId, onClose, onSent, verdict = 'sug
   const override = verdict !== 'suggested' || (gate ? !gate.passed : false) || (four ? !four.gate_ok : false)
   const overrideOk = !override || why.trim().length >= 30
   const sameName = (x = '', y = '') => x.trim().toLowerCase() === y.trim().toLowerCase()
-  const fourOk = !four?.required || (!!four.signoff && sentBy.trim().length >= 2 && !sameName(four.signoff.by, sentBy))
   async function signoff() {
     setErr('')
     try {
@@ -57,6 +56,15 @@ export default function AccuseDialog({ a, runId, onClose, onSent, verdict = 'sug
     } catch (e) { setErr(String(e)) }
   }
   const body = () => ({ ...draft(), sent_by: sentBy, override_reason: override ? why : '' })
+  // Say why Send is greyed out, instead of a silent disabled button.
+  const blockers = [
+    override && !overrideOk && `write why you are overriding the gate (${why.trim().length} of 30 characters)`,
+    reasoning.trim().length < 50 && `the reasoning needs at least 50 characters (${reasoning.trim().length} now)`,
+    four?.required && !four.signoff && 'a second teammate must record their sign-off',
+    four?.required && sentBy.trim().length < 2 && 'enter your name as the sender',
+    four?.required && four.signoff && sameName(four.signoff.by, sentBy) && 'the sender must not be the reviewer',
+    !reviewed && 'tick “I reviewed the person, entries, documents and reasoning”',
+  ].filter(Boolean) as string[]
 
   async function check() {
     setErr(''); setChecked('')
@@ -125,9 +133,10 @@ export default function AccuseDialog({ a, runId, onClose, onSent, verdict = 'sug
               )}
               {!four?.required && <label className="field">Your name (recorded with the accusation)<input className="search" value={sentBy} onChange={e => setSentBy(e.target.value)} /></label>}
               <label className="confirm"><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> I reviewed the person, entries, documents and reasoning.</label>
+              {blockers.length > 0 && !busy && <p className="tl-small flagtext">To send: {blockers.join('; ')}.</p>}
               <div className="tl-buttons">
                 <button className="btn" onClick={check}>Check</button>
-                <button className="btn primary" disabled={!reviewed || busy || reasoning.trim().length < 50 || !overrideOk || !fourOk} onClick={send}>{busy ? 'Sending…' : override ? 'Send anyway' : 'Send accusation'}</button>
+                <button className="btn primary" disabled={blockers.length > 0 || busy} onClick={send}>{busy ? 'Sending…' : override ? 'Send anyway' : 'Send accusation'}</button>
               </div>
             </>
           )}
