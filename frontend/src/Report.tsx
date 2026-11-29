@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { type Assessment } from './AccuseDialog'
 import CaseView from './CaseView'
 import { get, post } from './api'
 import { type LeadOrigin, gate, nextStep, originText } from './caseInsights'
 import DocRequests, { useDocRequests } from './DocRequests'
-import { GatePills } from './CaseSections'
 import type { Run } from './runStore'
+import { FlagIcon, Tick } from './Icons'
 
 type Job = {
   job_id?: string; status: 'none' | 'running' | 'done' | 'failed' | 'stalled' | 'stopped'; phase?: string; started_at?: string; updated_at?: string
@@ -43,9 +43,13 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
   const req = useDocRequests(runId)
   const [showRequests, setShowRequests] = useState(() => location.hash.includes('requests'))
   const [origins, setOrigins] = useState<Record<string, LeadOrigin>>({})
+  const [filter, setFilter] = useState<Status | 'all'>('all')
+  const [sortBy, setSortBy] = useState<'status' | 'confidence' | 'name'>('status')
 
+  const current = useRef(runId)  // an answer for a run the user has since left must not overwrite the page
+  current.current = runId
   const load = useCallback(() => get<{ job: Job; cases: Case[]; team: Team }>(`/api/runs/${runId}/investigation`)
-    .then(r => { setJob(r.job); setCases(r.cases); setTeam(r.team) }).catch(e => setErr(String(e))), [runId])
+    .then(r => { if (current.current !== runId) return; setJob(r.job); setCases(r.cases); setTeam(r.team) }).catch(e => setErr(String(e))), [runId])
   useEffect(() => { setJob({ status: 'none' }); setCases([]); load() }, [load])
   useEffect(() => { if (showDismissed) get<Record<string, string[]>>(`/api/runs/${runId}/warnings`).then(setWarnings).catch(() => setWarnings({})) }, [showDismissed, runId])
   useEffect(() => { get<Record<string, LeadOrigin>>(`/api/runs/${runId}/lead-origins`).then(setOrigins).catch(() => setOrigins({})) }, [runId, cases.length])
@@ -72,18 +76,20 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
   }
 
   if (openCase && !run) return <div className="ledger"><p className="muted">Opening the case…</p></div>
-  if (openCase) return <CaseView key={openCase} runId={runId} caseId={openCase} onBack={() => { setOpenCase(null); load() }} onSpent={onSpent} />
+  if (openCase) {
+    const ids = cases.filter(c => c.verdict !== 'dismissed').sort(byStatus).map(c => c.case_id)
+    return <CaseView key={openCase} runId={runId} caseId={openCase} onBack={() => { setOpenCase(null); load() }} onSpent={onSpent} siblings={ids} onGo={setOpenCase} />
+  }
 
   const p = job.progress
   const suggested = cases.filter(c => c.verdict === 'suggested')
   const review = cases.filter(c => c.verdict === 'review')
   const dismissed = cases.filter(c => c.verdict === 'dismissed')
-  const unfinished = cases.filter(c => c.verdict === 'unfinished' && c.accused == null)
   const waitingN = req.data ? req.data.requests.filter(r => r.status === 'waiting').length : job.doc_requests_waiting ?? p?.doc_requests_waiting ?? 0
   const verdictNow: Record<string, string> = {}
   for (const c of cases) { verdictNow[`${c.lead_type}:${c.lead_id}`] = c.verdict; if (c.person_id) verdictNow[c.person_id] ??= c.verdict }
   const open = (v: Case['verdict']) => cases.filter(c => c.verdict === v && c.accused == null)
-  const toAccuse = open('suggested'), toJudge = open('review')
+  const toAccuse = open('suggested')
   const accused = cases.filter(c => c.verdict !== 'dismissed' && c.accused != null)
     .sort((a, b) => Number(b.accused === 1) - Number(a.accused === 1) || b.confidence - a.confidence)
   const correct = accused.filter(c => c.accused === 1), wrong = accused.filter(c => c.accused === 0), pending = accused.filter(c => c.accused !== 1 && c.accused !== 0)
@@ -175,21 +181,54 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
         </div>
       )}
 
-      {toAccuse.length > 0 && <Section title={running ? 'Ready to accuse · found so far' : 'Ready to accuse'} hint={running ? 'the run is still checking other leads; new findings appear here' : 'they acted and the money is tied to them, both shown by documents. Open one to review and send.'}>
-        {toAccuse.map(c => <CaseCard key={c.case_id} c={c} origin={origins[`${c.lead_type}:${c.lead_id}`]} onOpen={() => setOpenCase(c.case_id)} />)}
-      </Section>}
-
-      {toJudge.length > 0 && <Section title="Needs your judgement" hint="something is off, but the evidence is not enough to accuse yet: each says why and what to check">
-        {toJudge.map(c => <CaseCard key={c.case_id} c={c} origin={origins[`${c.lead_type}:${c.lead_id}`]} onOpen={() => setOpenCase(c.case_id)} />)}
-      </Section>}
-
-      {unfinished.length > 0 && <Section title="Needs more documents" hint="the lead ran out of units or allowed entries while the AI still wanted documents; a follow-up pass revisits them, or approve their requests above">
-        {unfinished.map(c => <CaseCard key={c.case_id} c={c} origin={origins[`${c.lead_type}:${c.lead_id}`]} onOpen={() => setOpenCase(c.case_id)} />)}
-      </Section>}
-
-      {accused.length > 0 && <Section title="Already accused" hint="the result the organisers returned for each accusation">
-        {accused.map(c => <CaseCard key={c.case_id} c={c} origin={origins[`${c.lead_type}:${c.lead_id}`]} onOpen={() => setOpenCase(c.case_id)} />)}
-      </Section>}
+      {(() => {
+        const live = cases.filter(c => c.verdict !== 'dismissed')
+        if (!live.length) return null
+        const n = (k: Status | 'all') => live.filter(c => k === 'all' || statusOf(c) === k).length
+        const list = live.filter(c => filter === 'all' || statusOf(c) === filter)
+          .sort((x, y) => sortBy === 'confidence' ? y.confidence - x.confidence : sortBy === 'name' ? (x.person_name || x.lead_name).localeCompare(y.person_name || y.lead_name) : byStatus(x, y))
+        return (
+          <div className="section">
+            <div className="top">
+              <h2 style={{ margin: 0, fontSize: 22 }}>Cases{running ? ' · found so far' : ''}</h2>
+              <div className="filters" role="group" aria-label="Filter cases">
+                {([['all', 'All'], ['accuse', 'Ready'], ['weak', 'Needs judgement'], ['open', 'Needs documents'], ['accused', 'Accused']] as [Status | 'all', string][]).map(([k, l]) =>
+                  <button key={k} className="f" aria-pressed={filter === k} onClick={() => setFilter(k)}>{l} <span className="num">{n(k)}</span></button>)}
+                <select className="sortsel" aria-label="Sort cases" value={sortBy} onChange={e => setSortBy(e.target.value as typeof sortBy)}>
+                  <option value="status">Sort by status</option><option value="confidence">Sort by confidence</option><option value="name">Sort by name</option>
+                </select>
+              </div>
+            </div>
+            <div className="sheet"><table>
+              <thead><tr><th>Person</th><th>Finding</th><th title="Requested, approved, changed or created something personally">Own act</th>
+                <th title="Own account, address, household or company; for books made to look better: a motive">Money traced</th>
+                <th title="Altered records, bypassed controls, deflected queries">Concealment</th><th>Status</th></tr></thead>
+              <tbody>
+                {list.map(c => {
+                  const a = c.assessment, g = gate(a as Parameters<typeof gate>[0], c.verdict), o = origins[`${c.lead_type}:${c.lead_id}`]
+                  const why = originText(o, a as unknown as Record<string, unknown>)
+                  const nx = c.verdict === 'review' && c.accused == null ? nextStep(c.reason, a as unknown as Record<string, unknown>) : null
+                  return (
+                    <tr key={c.case_id} className="go" tabIndex={0} onClick={() => setOpenCase(c.case_id)} onKeyDown={e => { if (e.key === 'Enter') setOpenCase(c.case_id) }}>
+                      <td><b>{c.person_name || c.lead_name}</b><small>{c.title || (c.lead_type === 'person' ? 'person lead' : 'supplier / payee lead')}{c.person_name && c.person_name !== c.lead_name ? ` · via ${c.lead_name}` : ''}</small></td>
+                      <td className="fnd"><span className="clamp">{a.headline || a.reasoning}</span>
+                        {nx && <small><b>Why not yet:</b> {c.reason} <b>Check next:</b> {nx.check}{nx.entries.length ? ` Suggested entries: ${nx.entries.join(', ')}.` : ''}</small>}
+                        {why && <small><span className="rf"><FlagIcon />{o?.branches.find(b => b.endsWith('actor')) ?? 'Pattern actor'}</span> {why}</small>}
+                        {g.tested != null && <small>Innocent explanations refuted: {g.refuted} of {g.tested}</small>}</td>
+                      <td><Tick k={g.acted ? 'y' : 'n'} /></td>
+                      <td><Tick k={g.money ? 'y' : 'n'} label={g.books ? 'Motive' : undefined} /></td>
+                      <td><Tick k={a.concealment?.met ? 'y' : 'n'} /></td>
+                      <td><span className={`st ${statusOf(c)}`}>{statusLabel(c)}</span></td>
+                    </tr>
+                  )
+                })}
+                {!list.length && <tr><td colSpan={6}><div className="emptyrow"><b>No cases with this status</b></div></td></tr>}
+              </tbody>
+            </table></div>
+            <p className="legend"><Tick k="y" label="Documented" /><Tick k="n" label="Not found" /><span>Open a row to read the case and decide. Nothing is sent automatically.</span></p>
+          </div>
+        )
+      })()}
 
       {dismissed.length > 0 && (
         <div className="card">
@@ -210,36 +249,12 @@ export default function Report({ run, onSpent }: { run: Run | undefined; onSpent
   )
 }
 
-function Section({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
-  return <div className="section"><div className="section-head"><h2>{title}</h2><p className="muted">{hint}</p></div><div className="cases">{children}</div></div>
-}
-
-function CaseCard({ c, onOpen, origin }: { c: Case; onOpen: () => void; origin?: LeadOrigin }) {
-  const a = c.assessment
-  const why = originText(origin, a as unknown as Record<string, unknown>)
-  const headline = a.headline || a.reasoning
-  return (
-    <button className={`card casecard ${c.accused === 1 ? 'right' : c.accused === 0 ? 'wrong' : c.verdict}`} onClick={onOpen}>
-      <div className="cc-top">
-        <div>
-          <div className="cc-name">{c.person_name || c.lead_name} {c.accused != null && <span className={`tag ${c.accused === 1 ? 'ok' : c.accused === 0 ? 'bad' : ''}`}>{c.accused === 1 ? 'accused · confirmed correct' : c.accused === 0 ? 'accused · wrong' : 'accused · result pending'}</span>}</div>
-          <div className="muted cc-sub">{c.title}{c.title && ' · '}via {c.lead_type === 'person' ? 'person' : 'supplier/payee'} lead {c.lead_name}</div>
-        </div>
-        <span className={`sev ${c.verdict === 'suggested' ? 'high' : c.verdict === 'unfinished' ? 'low' : 'med'}`}>{c.verdict === 'suggested' ? 'passes the gate' : c.verdict === 'unfinished' ? 'needs more documents' : 'fails the gate'}</span>
-      </div>
-      <p className="cc-headline clamp">{headline}</p>
-      {why && <p className="cc-origin tl-small"><span className="tag">{origin?.branches.find(b => b.endsWith('actor')) ?? 'Pattern actor'}</span> {why}</p>}
-      {c.verdict === 'review' && c.accused == null && (() => {
-        const n = nextStep(c.reason, c.assessment as unknown as Record<string, unknown>)
-        return <div className="cc-next"><p><b>Why not yet:</b> {c.reason}</p><p><b>Check next:</b> {n.check}{n.entries.length ? ` Suggested entries: ${n.entries.join(', ')}.` : ''}</p></div>
-      })()}
-      <div className="cc-actions">
-        <GatePills g={gate(a as Parameters<typeof gate>[0], c.verdict)} />
-        <span className="spacer" /><span className="open-case">Open case →</span>
-      </div>
-    </button>
-  )
-}
+type Status = 'accuse' | 'weak' | 'open' | 'accused'
+const statusOf = (c: Case): Status => c.accused != null ? 'accused' : c.verdict === 'suggested' ? 'accuse' : c.verdict === 'unfinished' ? 'open' : 'weak'
+const statusLabel = (c: Case) => c.accused === 1 ? 'Accused · confirmed correct' : c.accused === 0 ? 'Accused · wrong' : c.accused != null ? 'Accused · result pending'
+  : c.verdict === 'suggested' ? 'Ready to accuse' : c.verdict === 'unfinished' ? 'Needs more documents' : 'Needs your judgement'
+const ORDER: Record<Status, number> = { accuse: 0, weak: 1, open: 2, accused: 3 }
+const byStatus = (x: Case, y: Case) => ORDER[statusOf(x)] - ORDER[statusOf(y)] || y.confidence - x.confidence
 
 function Score({ cls, n, label, names, onOpen }: { cls: string; n: number; label: string; names: Case[]; onOpen: (id: string) => void }) {
   return (

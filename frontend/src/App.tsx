@@ -36,8 +36,8 @@ export default function App() {
   return (
     <>
       <header className="topbar">
-        <div className="brand"><span className="logo">FP</span>Fraudster Police <small>Audit Clue</small></div>
-        <nav className="nav">
+        <div className="brand">Fraudster Police</div>
+        <nav className="nav" aria-label="Sections">
           <button className={view === 'report' ? 'on' : ''} onClick={() => setView('report')}>Investigation</button>
           <button className={view === 'investigate' ? 'on' : ''} onClick={() => setView('investigate')}>Leads</button>
           <button className={view === 'ledger' ? 'on' : ''} onClick={() => setView('ledger')}>Ledger</button>

@@ -18,7 +18,7 @@ const kindLabel: Record<string, string> = { supplier: 'Supplier', customer: 'Cus
 function ScoreDots({ score, max }: { score: number; max: number }) {
   const filled = Math.max(1, Math.round((score / Math.max(max, 1)) * 5))
   return (
-    <span className="scorepill" title={`Score ${score}`}>
+    <span className="scorepill" title={`Fraud score ${score}`}>
       <span className="dots">{[0, 1, 2, 3, 4].map(i => <i key={i} className={i < filled ? 'f' : ''} />)}</span>
       {Math.round(score)}
     </span>
@@ -136,7 +136,7 @@ export default function Investigate({ runId, onSpent }: { runId: string; onSpent
               {sel.score > 0 && (
                 <div className="score-big">
                   <b>{Math.round(sel.score)}</b>
-                  <div>suspicion score · #{shown.find(l => l.id === sel.id)?.rank ?? '–'} of {leads.length}</div>
+                  <div>fraud score · rank {shown.find(l => l.id === sel.id)?.rank ?? '–'} of {leads.length}</div>
                 </div>
               )}
             </div>
