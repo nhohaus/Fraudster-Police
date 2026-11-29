@@ -364,7 +364,7 @@ GROUP BY l.entry_number, ec.counterparty;
 -- data ends). One row per rep and period; the entry is the rep's largest such invoice (its documents carry the
 -- incentive statement). Ledger only: whether a target depended on it is settled by the incentive statement
 -- (targets.py, TARGET_MET_BY_PERIOD_END_SALES).
-CREATE OR REPLACE TABLE sales_at_risk ENGINE = MergeTree ORDER BY (rep, period_end) AS
+CREATE OR REPLACE TABLE sales_at_risk ENGINE = MergeTree ORDER BY (rep, period_end) SETTINGS allow_nullable_key = 1 AS
 WITH (SELECT day FROM params WHERE key = 'fy_start') AS fy,
      (SELECT max(posting_date) FROM entries) AS last_day,
      (SELECT toUInt32(ceil(quantile(0.99)(greatest(0, dateDiff('day', s.posting_date, sh.d)))))
