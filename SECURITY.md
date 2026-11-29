@@ -13,6 +13,8 @@ Scanned continuously with [Aikido](https://app.aikido.dev). Summary of what prot
 - **Spend safety:** the unit budget is checked and reserved under a lock, so parallel requests cannot overspend.
   Request size is capped at 100 IDs (the API maximum) and list endpoints cap their `limit`.
 - **Secrets** live in Secret Manager (Cloud Run) and a git-ignored `.env` (local). Nothing secret is baked into the image.
+- **Voice (Gradium):** the browser talks only to our backend, which holds the key; recordings are size-capped, upstream
+  error text is never passed on, and speech only becomes a typed chat question (it cannot spend units or send anything).
 - **Supply chain / runtime:** CI actions are pinned to commit SHAs without persisted credentials; the container runs as
   an unprivileged user; local ClickHouse and the app bind to `127.0.0.1` only.
 

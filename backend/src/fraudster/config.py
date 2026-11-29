@@ -32,7 +32,11 @@ class Settings(BaseSettings):
     # (empty = gemini_fast_model: same outcomes in the practice replay, faster); the judge always uses gemini_model.
     trial_enabled: bool = True
     trial_argue_model: str = ""
+    # Voice for the case chat (voice.py). Empty key = voice off.
     gradium_api_key: str = ""
+    gradium_base: str = "https://api.gradium.ai/api"
+    gradium_voice_id: str = "YTpq7expH9539ERJ"  # "Emma", English
+    gradium_language: str = "en"
 
     # Basic-auth password for the hosted app (Cloud Run). Empty = no auth (local dev).
     app_password: str = ""

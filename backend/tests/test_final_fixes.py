@@ -86,6 +86,7 @@ def client(monkeypatch):
 
 def test_server_gate_requires_an_override_reason(monkeypatch, client):
     monkeypatch.setattr(review, "gate_check", lambda *a: (False, "the case is 'review': no money link"))
+    monkeypatch.setattr(review, "signoff_for", lambda *a: None)  # no database in tests
     sent = []
     monkeypatch.setattr(accusations, "send", lambda *a, **k: sent.append(a) or {"accusation_id": ""})
     body = {"person_id": "p-1", "transaction_ids": ["GJ-1"], "document_ids": ["doc-a"], "reasoning": "x" * 60, "confirm": True}

@@ -27,6 +27,7 @@ from .leads import router as leads_router
 from .ledger import router as ledger_router
 from .pbc_client import BudgetExceeded, PbcClient, valid_doc_id, valid_tx
 from .review import router as review_router
+from .voice import router as voice_router
 
 
 @asynccontextmanager
@@ -49,6 +50,7 @@ app.include_router(company_router)
 app.include_router(review_router)
 app.include_router(ledger_router)
 app.include_router(chat_router)
+app.include_router(voice_router)
 
 
 # Requests that change state or cost money (metered units, Gemini) must carry this header. Browsers do not

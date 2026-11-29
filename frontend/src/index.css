@@ -714,3 +714,5 @@ table.simple td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .spinner.sm { width: 10px; height: 10px; border-width: 2px; vertical-align: -1px; margin-right: 4px; }
 @media (max-width: 600px) { .dr-row, .docreqs.compact .dr-row, .dr-row:not(:has(> input)) { grid-template-columns: 1fr; } .dr-row > input { justify-self: start; } .dr-actions { justify-content: flex-start; } }
 .dr-banner .card-head { flex-wrap: wrap; text-align: left; } .dr-banner .card-head h2 { white-space: nowrap; } .dr-banner .card-head p { margin-left: 0; flex: 1 1 260px; }
+
+.chat-send { display: flex; flex-direction: column; gap: 6px; justify-content: flex-end; }

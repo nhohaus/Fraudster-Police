@@ -4,6 +4,7 @@ import { requestsChanged } from './DocRequests'
 import EntryDrawer from './EntryPanel'
 import { isRecord } from './caseInsights'
 import { openDocuments, openRecordFile } from './DocumentViewer'
+import { MicButton, SpeakButton, useVoiceEnabled } from './VoiceButtons'
 
 type Meta = { citations?: string[]; unverified?: string[]; requests?: string[]; open_draft?: boolean; tools?: string[] }
 type Msg = { role: 'auditor' | 'assistant'; author?: string; text: string; meta: Meta; at?: string }
@@ -26,6 +27,7 @@ export default function ChatPanel({ runId, caseId = '', personId = '', subject, 
   const [entry, setEntry] = useState<string | null>(null)
   const [requested, setRequested] = useState<Record<string, 'busy' | 'done' | string>>({})
   const end = useRef<HTMLDivElement>(null)
+  const voice = useVoiceEnabled()
   const qs = new URLSearchParams({ ...(caseId ? { case_id: caseId } : { person_id: personId }) })
 
   const load = () => get<{ messages: Msg[] }>(`/api/runs/${runId}/chat?${qs}`).then(r => setMsgs(r.messages)).catch(e => { setMsgs([]); setErr(String(e)) })
@@ -71,6 +73,7 @@ export default function ChatPanel({ runId, caseId = '', personId = '', subject, 
             <div key={i} className={`chat-msg ${m.role}`}>
               <div className="tl-small muted">{m.role === 'assistant' ? 'Assistant' : m.author || 'Auditor'}{m.at ? ` · ${m.at.slice(5, 16)}` : ''}</div>
               <div className="chat-text">{m.role === 'assistant' ? <Cited text={m.text} ok={new Set(m.meta.citations ?? [])} open={openId} /> : m.text}</div>
+              {voice && m.role === 'assistant' && <div className="tl-buttons"><SpeakButton text={m.text} onError={setErr} /></div>}
               {!!m.meta.unverified?.length && <p className="tl-small muted">Not checked against our data, ignore: {m.meta.unverified.join(', ')}</p>}
               {(!!m.meta.requests?.length || m.meta.open_draft) && <div className="tl-buttons">
                 {m.meta.requests?.map(tx => <button key={tx} className="btn" disabled={requested[tx] === 'busy' || requested[tx] === 'done'} onClick={() => request(tx)}>
@@ -88,7 +91,10 @@ export default function ChatPanel({ runId, caseId = '', personId = '', subject, 
           <input className="search chat-name" value={name} onChange={e => { setName(e.target.value); saveName(e.target.value) }} placeholder="Your name" aria-label="Your name" />
           <textarea rows={2} value={q} onChange={e => setQ(e.target.value)} placeholder="e.g. Is this normal for their job? What would clear them?"
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask() } }} />
-          <button className="btn primary" disabled={busy || q.trim().length < 3}>Ask</button>
+          <div className="chat-send">
+            {voice && <MicButton disabled={busy} onError={setErr} onText={t => { setErr(''); setQ(t) }} />}
+            <button className="btn primary" disabled={busy || q.trim().length < 3}>Ask</button>
+          </div>
         </form>
       </aside>
       {entry && <EntryDrawer entry={entry} runId={runId} onClose={() => setEntry(null)} onSpent={onSpent} />}
