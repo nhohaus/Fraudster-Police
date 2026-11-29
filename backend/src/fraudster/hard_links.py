@@ -54,7 +54,7 @@ from pathlib import Path
 from .config import settings
 from .db import client, query_dicts
 
-VERSION = 6  # bump when the parsers change: stored links of older versions are recomputed
+VERSION = 7  # bump when the parsers change: stored links of older versions are recomputed
 
 DDL = """CREATE TABLE IF NOT EXISTS hard_links (
     transaction_id String, link_type LowCardinality(String), strength LowCardinality(String),
@@ -92,11 +92,18 @@ DOC_TYPES = ["payee_setup", "account_holder", "personnel_file", "entry_change_hi
              "entry_correspondence", "purchase_order", "goods_receipt", "approval_record", "claim_form",
              "expense_receipt", "incentive_statement"]
 TEXT_SUFFIXES = (".html", ".htm", ".csv", ".txt", ".json")
+# What the rule-based reader parses: text files plus PDFs (purchase orders, registry extracts, invoices and wire
+# instructions often come as PDF; without them the requester or the registered owner is never seen).
+PARSE_SUFFIXES = (*TEXT_SUFFIXES, ".pdf")
 
 
 # ---------- text helpers ----------
 def doc_text(path: Path) -> str:
-    """Plain text of an HTML / CSV / text document (tags removed, line breaks kept)."""
+    """Plain text of an HTML / CSV / text / PDF document (tags removed, line breaks kept)."""
+    if path.suffix.lower() == ".pdf":
+        from pypdf import PdfReader
+        raw = "\n".join((page.extract_text() or "") for page in PdfReader(str(path)).pages)
+        return re.sub(r"[ \t]+", " ", raw).strip()
     raw = path.read_text(errors="replace")
     if path.suffix.lower() in (".html", ".htm"):
         raw = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=re.DOTALL | re.IGNORECASE)
@@ -182,8 +189,9 @@ def parse(filename: str, text: str | None) -> dict:
                 "hr_actions": (_csv_rows(raw.split("HR actions on the employee record")[-1], "HR action")
                                if "HR actions on the employee record" in raw else [])}
     if kind == "registry_extract":
-        return {"entity": _grab(r"Entity\s*(.+?)\s*Legal form", t),
-                "address": _grab(r"Registered address\s*(.+?)\s*(?:Shareholders|Members|Managers|$)", t),
+        # PDFs print the labels in capitals: match them case-insensitively
+        return {"entity": _grab(r"Entity\s*(.+?)\s*Legal form", t, re.IGNORECASE),
+                "address": _grab(r"Registered address\s*(.+?)\s*(?:Shareholders|Members|Partners|Owners?|Managers|Directors|$)", t, re.IGNORECASE),
                 "people": sorted(set(re.findall(NAME, t)))}
     if kind in ("vendor_master", "customer_master"):
         rows = _csv_rows(text, "Supplier ID") or _csv_rows(text, "Customer ID")
@@ -642,8 +650,8 @@ def compute(dataset: str, tx: str) -> list[dict] | None:
     docs = []
     for d in payload["documents"]:
         name = str(d.get("filename", ""))
-        if not name.lower().endswith(TEXT_SUFFIXES):
-            continue  # PDFs / images: the AI evidence reader covers them
+        if not name.lower().endswith(PARSE_SUFFIXES):
+            continue  # images: the AI evidence reader covers them
         try:
             docs.append((d["document_id"], name, parse(name, doc_text(c.download(d)))))  # download is not metered
         except Exception as e:  # noqa: BLE001 - one unreadable document must not hide the others
@@ -754,7 +762,7 @@ def format_report(dataset: str, txs: list[str] | None = None, limit: int = 40) -
         for d in payload.get("documents", []):
             fn = str(d.get("filename", ""))
             kind = doc_type(fn)
-            if not fn.lower().endswith(TEXT_SUFFIXES):
+            if not fn.lower().endswith(PARSE_SUFFIXES):
                 continue
             try:
                 text = doc_text(c.download(d))
